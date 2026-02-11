@@ -1,7 +1,6 @@
 # Design Specification: MCP Tasks + Durable Task SDK Integration
 
-**Version:** 0.2 (Prototype)
-**Date:** February 2026
+**Version:** 0.2 (Prototype) **Date:** February 2026
 
 ---
 
@@ -57,8 +56,8 @@ public class DurableTaskMcpTaskStore : IMcpTaskStore
 ### 2.3 Status Mapping
 
 Orchestration custom status is stored as a structured `McpTaskCustomStatus` JSON object (set via
-`SetMcpStatus` or `WaitForMcpInputAsync`). The `StatusMapping` class deserializes this and reads
-the `mcpStatus` field.
+`SetMcpStatus` or `WaitForMcpInputAsync`). The `StatusMapping` class deserializes this and reads the
+`mcpStatus` field.
 
 ```csharp
 static class StatusMapping
@@ -100,8 +99,8 @@ static class StatusMapping
 
 ### 2.4 Orchestration Extension Methods
 
-The library provides extension methods on `TaskOrchestrationContext` that give orchestration
-authors clean SDK gestures for MCP status management:
+The library provides extension methods on `TaskOrchestrationContext` that give orchestration authors
+clean SDK gestures for MCP status management:
 
 ```csharp
 public static class McpOrchestrationExtensions
@@ -130,16 +129,14 @@ The `input_required` status maps to Durable Task's `WaitForExternalEvent` patter
 `WaitForMcpInputAsync<T>`:
 
 ```text
-1. Orchestration calls context.WaitForMcpInputAsync<T>(message)
-     -> sets custom status to { mcpStatus: "input_required" }
-     -> calls context.WaitForExternalEvent<T>("mcp:input")
-2. DurableTaskMcpTaskStore.GetTaskAsync() reads custom status
-     -> deserializes McpTaskCustomStatus
-     -> returns McpTaskStatus.InputRequired + message
+1. Orchestration calls context.WaitForMcpInputAsync<T>(message) -> sets custom status to {
+   mcpStatus: "input_required" } -> calls context.WaitForExternalEvent<T>("mcp:input")
+2. DurableTaskMcpTaskStore.GetTaskAsync() reads custom status -> deserializes McpTaskCustomStatus
+   -> returns McpTaskStatus.InputRequired + message
 3. MCP client detects input_required, sends elicitation request
 4. MCP server receives response, raises "mcp:input" external event
-5. Orchestration receives event, WaitForMcpInputAsync returns
-     -> automatically restores custom status to "working"
+5. Orchestration receives event, WaitForMcpInputAsync returns -> automatically restores custom
+   status to "working"
 6. Orchestration continues execution
 ```
 
@@ -148,66 +145,40 @@ The `input_required` status maps to Durable Task's `WaitForExternalEvent` patter
 ### 2.6 DI Registration
 
 ```csharp
-public static class ServiceCollectionExtensions
-{
-    /// <summary>
-    /// Registers the Durable Task-backed MCP task store
-    /// and required services.
-    /// </summary>
-    public static IMcpServerBuilder AddDurableTaskMcpTaskStore(
-        this IMcpServerBuilder builder,
-        Action<DurableTaskMcpOptions>? configure = null)
-    {
-        if (configure is not null)
-        {
-            builder.Services.Configure(configure);
-        }
+public static class ServiceCollectionExtensions {
+/// <summary> /// Registers the Durable Task-backed MCP task store /// and required services. ///
+    </summary> public static IMcpServerBuilder AddDurableTaskMcpTaskStore( this IMcpServerBuilder
+    builder, Action<DurableTaskMcpOptions>? configure = null) { if (configure is not null) {
+    builder.Services.Configure(configure); }
 
-        builder.Services.TryAddSingleton<IMcpTaskStore>(sp =>
-        {
-            DurableTaskClient client =
-                sp.GetRequiredService<DurableTaskClient>();
-            IOptions<DurableTaskMcpOptions>? options =
-                sp.GetService<IOptions<DurableTaskMcpOptions>>();
-            ILogger<DurableTaskMcpTaskStore>? logger = sp.GetService<ILogger<DurableTaskMcpTaskStore>>();
-            return new DurableTaskMcpTaskStore(client, options, logger);
-        });
+builder.Services.TryAddSingleton<IMcpTaskStore>(sp => { DurableTaskClient client =
+        sp.GetRequiredService<DurableTaskClient>(); IOptions<DurableTaskMcpOptions>? options =
+        sp.GetService<IOptions<DurableTaskMcpOptions>>(); ILogger<DurableTaskMcpTaskStore>? logger =
+        sp.GetService<ILogger<DurableTaskMcpTaskStore>>(); return new
+        DurableTaskMcpTaskStore(client, options, logger); });
 
-        return builder;
-    }
-}
+return builder; } }
 ```
 
 ### 2.7 Configuration
 
 ```csharp
-public class DurableTaskMcpOptions
-{
-    /// <summary>
-    /// Default TTL for tasks when not specified by the client.
-    /// </summary>
-    public TimeSpan? DefaultTtl { get; set; } = TimeSpan.FromHours(1);
+public class DurableTaskMcpOptions {
+/// <summary> /// Default TTL for tasks when not specified by the client. /// </summary> public
+    TimeSpan? DefaultTtl { get; set; } = TimeSpan.FromHours(1);
 
-    /// <summary>Maximum TTL allowed.</summary>
-    public TimeSpan? MaxTtl { get; set; } = TimeSpan.FromHours(24);
+/// <summary>Maximum TTL allowed.</summary> public TimeSpan? MaxTtl { get; set; } =
+    TimeSpan.FromHours(24);
 
-    /// <summary>
-    /// Default poll interval suggested to clients.
-    /// </summary>
-    public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(2);
+/// <summary> /// Default poll interval suggested to clients. /// </summary> public TimeSpan
+    PollInterval { get; set; } = TimeSpan.FromSeconds(2);
 
-    /// <summary>
-    /// Number of tasks per page in list operations.
-    /// </summary>
-    public int PageSize { get; set; } = 100;
+/// <summary> /// Number of tasks per page in list operations. /// </summary> public int PageSize {
+    get; set; } = 100;
 
-    /// <summary>
-    /// Whether to query the Durable Task backend for real-time
-    /// orchestration status on tasks/get calls. When false, only
-    /// locally-tracked status is returned.
-    /// </summary>
-    public bool QueryBackendForStatus { get; set; } = true;
-}
+/// <summary> /// Whether to query the Durable Task backend for real-time /// orchestration status
+    on tasks/get calls. When false, only /// locally-tracked status is returned. /// </summary>
+    public bool QueryBackendForStatus { get; set; } = true; }
 ```
 
 ## 3. Request Flow
@@ -262,16 +233,8 @@ Client             MCP Server              TaskStore                DTS
 
 ```text
 durabletask-dotnet-mcp/
-    docs/
-    src/
-        Microsoft.DurableTask.Mcp/
-    tests/
-        Microsoft.DurableTask.Mcp.Tests/
-    samples/
-        StreamableHttpServer/
-        StdioServer/
-    DurableTaskMcp.slnx
-    README.md
+docs/ src/ Microsoft.DurableTask.Mcp/ tests/ Microsoft.DurableTask.Mcp.Tests/ samples/
+    StreamableHttpServer/ StdioServer/ DurableTaskMcp.slnx README.md
 ```
 
 ## 5. NuGet Dependencies
@@ -289,10 +252,10 @@ durabletask-dotnet-mcp/
 
 ### 6.1 Task ID = Orchestration Instance ID
 
-**Approach:** The MCP task ID (generated by the store in `CreateTaskAsync`) is used directly as
-the Durable Task orchestration instance ID. The tool handler passes the task ID (obtained via
-`McpTaskContext.CurrentTaskId`) as the instance ID when scheduling the orchestration. This
-provides a direct 1:1 mapping with no lookup table required.
+**Approach:** The MCP task ID (generated by the store in `CreateTaskAsync`) is used directly as the
+Durable Task orchestration instance ID. The tool handler passes the task ID (obtained via
+`McpTaskContext.CurrentTaskId`) as the instance ID when scheduling the orchestration. This provides
+a direct 1:1 mapping with no lookup table required.
 
 This works because the MCP C# SDK generates UUID v7 task IDs and DTS accepts arbitrary string
 instance IDs. Other MCP SDK implementations may generate task IDs differently; see
@@ -300,8 +263,8 @@ instance IDs. Other MCP SDK implementations may generate task IDs differently; s
 
 ### 6.2 `StoreTaskResultAsync` and Background Task Execution
 
-**Challenge:** The `IMcpTaskStore.StoreTaskResultAsync` method assumes the store is responsible
-for holding the task result. However, with Durable Task, the result is inherently stored as the
+**Challenge:** The `IMcpTaskStore.StoreTaskResultAsync` method assumes the store is responsible for
+holding the task result. However, with Durable Task, the result is inherently stored as the
 orchestration output in DTS.
 
 **MCP SDK behavior:** The SDK's `ExecuteToolAsTaskAsync` method works as follows:
@@ -314,21 +277,21 @@ orchestration output in DTS.
    `GetTaskResultAsync()`.
 
 **Approach:** The tool handler schedules a Durable Task orchestration and awaits
-`WaitForInstanceCompletionAsync`. Because the tool handler runs inside the SDK's `Task.Run()`,
-this `await` does not block any request thread. When the orchestration completes, the tool handler
+`WaitForInstanceCompletionAsync`. Because the tool handler runs inside the SDK's `Task.Run()`, this
+`await` does not block any request thread. When the orchestration completes, the tool handler
 returns the result, and the SDK stores it via `StoreTaskResultAsync`.
 
 Meanwhile, `GetTaskAsync` queries DTS directly for real-time orchestration status, so clients see
 live progress even before the tool handler returns.
 
 For `GetTaskResultAsync`, the store calls `WaitForInstanceCompletionAsync` to retrieve the output
-from DTS. This is more robust than relying on the in-memory stored result because it survives
-server restarts.
+from DTS. This is more robust than relying on the in-memory stored result because it survives server
+restarts.
 
 ### 6.3 `GetTaskResultAsync` Blocking Behavior
 
-**Challenge:** Per the MCP spec, `tasks/result` blocks until the task reaches a terminal status.
-The MCP SDK implements this by polling `GetTaskAsync` in a loop with `Task.Delay` intervals, then
+**Challenge:** Per the MCP spec, `tasks/result` blocks until the task reaches a terminal status. The
+MCP SDK implements this by polling `GetTaskAsync` in a loop with `Task.Delay` intervals, then
 calling `GetTaskResultAsync`.
 
 **Approach:** `GetTaskResultAsync` uses `WaitForInstanceCompletionAsync` to wait for the
@@ -352,19 +315,19 @@ orchestrations automatically.
 
 MCP tasks have a TTL (time-to-live) after which they may be cancelled and eventually deleted. The
 MCP SDK provides automatic TTL-based cancellation via its internal
-`McpTaskCancellationTokenProvider`, which cancels the `CancellationToken` passed to the tool
-handler when the TTL expires.
+`McpTaskCancellationTokenProvider`, which cancels the `CancellationToken` passed to the tool handler
+when the TTL expires.
 
 For Durable Task integration, the tool handler should propagate this cancellation to DTS by
 terminating the orchestration when the cancellation token fires. Two approaches:
 
 1. **Tool handler catch block:** Catch `OperationCanceledException` from
-   `WaitForInstanceCompletionAsync` and call `TerminateInstanceAsync` to clean up the
-   orchestration in DTS.
+   `WaitForInstanceCompletionAsync` and call `TerminateInstanceAsync` to clean up the orchestration
+   in DTS.
 2. **Wrapper orchestration with durable timer:** A system-level wrapper orchestration starts a
-   durable timer matching the TTL. If the timer fires before the user's orchestration completes,
-   the wrapper terminates the child orchestration. This is more robust because it survives tool
-   handler process restarts.
+   durable timer matching the TTL. If the timer fires before the user's orchestration completes, the
+   wrapper terminates the child orchestration. This is more robust because it survives tool handler
+   process restarts.
 
 DTS autopurge retention policies provide additional cleanup for completed orchestration instances.
 
@@ -386,8 +349,8 @@ Durable Task integration, the session ID can be stored in the orchestration inpu
 around the user's input), enabling session-based filtering when querying orchestration instances.
 
 For the prototype, session ID is tracked in the in-memory task metadata. For production use, the
-session ID should be embedded in the orchestration state so that `ListTasksAsync` can filter at
-the DTS query level. Session ID could also be updated via external events (e.g., when a
+session ID should be embedded in the orchestration state so that `ListTasksAsync` can filter at the
+DTS query level. Session ID could also be updated via external events (e.g., when a
 human-in-the-loop interaction arrives from a different session), though this adds complexity.
 
 ## 8. Spec Feedback (Preliminary)
@@ -398,14 +361,14 @@ issues), **SDK** (MCP C# SDK implementation issues), or **Both**.
 
 1. **`StoreTaskResultAsync` coupling** (Both) — The interface assumes the store holds the result,
    but for external backends the result is produced by the execution engine.
-2. **Task ID generation** (SDK) — The store generates task IDs. For DTS integration, we use the
+1. **Task ID generation** (SDK) — The store generates task IDs. For DTS integration, we use the
    store-generated ID as the orchestration instance ID, which works well.
-3. **`tasks/result` blocking** (Spec) — Blocking until terminal status creates resource concerns
+1. **`tasks/result` blocking** (Spec) — Blocking until terminal status creates resource concerns
    for very long-running tasks.
-4. **`input_required` convention** (Both) — Solved via `McpOrchestrationExtensions` which provide
-   `SetMcpStatus()` and `WaitForMcpInputAsync<T>()` with a structured `McpTaskCustomStatus`
-   JSON object, making the convention type-safe and automatic.
-5. **`UpdateTaskStatusAsync` dual tracking** (Both) — The MCP SDK calls `UpdateTaskStatusAsync`
-   during elicitation flows, but for durable backends the orchestration manages its own status
-   via custom status. This creates a dual-status tracking problem. See
+1. **`input_required` convention** (Both) — Solved via `McpOrchestrationExtensions` which provide
+   `SetMcpStatus()` and `WaitForMcpInputAsync<T>()` with a structured `McpTaskCustomStatus` JSON
+   object, making the convention type-safe and automatic.
+1. **`UpdateTaskStatusAsync` dual tracking** (Both) — The MCP SDK calls `UpdateTaskStatusAsync`
+   during elicitation flows, but for durable backends the orchestration manages its own status via
+   custom status. This creates a dual-status tracking problem. See
    [spec-feedback.md](spec-feedback.md) item #12.

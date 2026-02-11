@@ -184,8 +184,11 @@ public sealed class DurableTaskMcpTaskStore(
 
             if (StatusMapping.IsTerminal(entry.Status))
             {
-                throw new InvalidOperationException(
-                    $"Cannot store result for task in terminal state: {entry.Status}");
+                // The task was already moved to a terminal state (e.g., by GetTaskAsync polling
+                // the backend). This is expected in DTS-backed scenarios where the backend status
+                // can be observed before StoreTaskResultAsync is called.
+                Log.TaskResultStored(this.log, taskId, entry.Status);
+                return Task.FromResult(entry.ToMcpTask());
             }
 
             TaskEntry updated = new(entry)

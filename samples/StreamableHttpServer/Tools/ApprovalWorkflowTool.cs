@@ -15,6 +15,7 @@ namespace StreamableHttpServer.Tools;
 /// gate using <see cref="McpOrchestrationExtensions.WaitForMcpInputAsync{T}"/>,
 /// which automatically sets the correct MCP status.
 /// </summary>
+[McpServerToolType]
 public class ApprovalWorkflowTool(DurableTaskClient client)
 {
     [McpServerTool(

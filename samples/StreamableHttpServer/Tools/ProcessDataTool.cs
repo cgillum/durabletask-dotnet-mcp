@@ -14,6 +14,7 @@ namespace StreamableHttpServer.Tools;
 /// Demonstrates the simplest integration pattern: the tool schedules an orchestration
 /// that runs a single activity, then waits for completion.
 /// </summary>
+[McpServerToolType]
 public class ProcessDataTool(DurableTaskClient client)
 {
     [McpServerTool(

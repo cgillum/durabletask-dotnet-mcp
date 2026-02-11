@@ -1,36 +1,28 @@
 # Product Requirements Document: MCP Tasks + Durable Task SDK Integration
 
-**Version:** 0.1 (Prototype)
-**Date:** February 2026
-**Author:** Generated via Copilot CLI, with engineering input
+**Version:** 0.1 (Prototype) **Date:** February 2026 **Author:** Generated via Copilot CLI, with
+engineering input
 
 ---
 
 ## 1. Problem Statement
 
-The [MCP Task specification][mcp-tasks] defines a protocol-level mechanism for
-long-running, durable operations in MCP servers. Tasks are state machines that
-allow clients to submit work, poll for status, retrieve results, and cancel
-operations—all via standardized JSON-RPC methods (`tasks/get`, `tasks/result`,
-`tasks/list`, `tasks/cancel`).
+The [MCP Task specification][mcp-tasks] defines a protocol-level mechanism for long-running, durable
+operations in MCP servers. Tasks are state machines that allow clients to submit work, poll for
+status, retrieve results, and cancel operations—all via standardized JSON-RPC methods (`tasks/get`,
+`tasks/result`, `tasks/list`, `tasks/cancel`).
 
-However, building a robust, production-grade implementation of MCP Tasks
-requires:
+However, building a robust, production-grade implementation of MCP Tasks requires:
 
-- **Durable state management** — Tasks must survive server restarts and
-  failures.
-- **Reliable execution** — Long-running operations must complete even if the
-  server process crashes.
-- **Observability** — Operators need visibility into task status, execution
-  history, and failures.
-- **Scalability** — The backend must handle concurrent task executions
-  efficiently.
+- **Durable state management** — Tasks must survive server restarts and failures.
+- **Reliable execution** — Long-running operations must complete even if the server process crashes.
+- **Observability** — Operators need visibility into task status, execution history, and failures.
+- **Scalability** — The backend must handle concurrent task executions efficiently.
 
-The [Durable Task SDK for .NET][dt-sdk] with the [Durable Task Scheduler
-(DTS)][dts] backend provides all of these capabilities as a managed service.
-This prototype demonstrates how to bridge MCP Tasks to Durable Task
-orchestrations, giving MCP server developers a production-ready task backend
-with built-in reliability, observability, and scalability.
+The [Durable Task SDK for .NET][dt-sdk] with the [Durable Task Scheduler (DTS)][dts] backend
+provides all of these capabilities as a managed service. This prototype demonstrates how to bridge
+MCP Tasks to Durable Task orchestrations, giving MCP server developers a production-ready task
+backend with built-in reliability, observability, and scalability.
 
 [mcp-tasks]: https://modelcontextprotocol.io/specification/draft/basic/utilities/tasks
 [dt-sdk]: https://github.com/microsoft/durabletask-dotnet
@@ -40,28 +32,27 @@ with built-in reliability, observability, and scalability.
 
 ### Primary Goals
 
-1. **Implement `IMcpTaskStore`** using the Durable Task SDK, mapping MCP task
-   lifecycle to orchestration instances.
+1. **Implement `IMcpTaskStore`** using the Durable Task SDK, mapping MCP task lifecycle to
+   orchestration instances.
 2. **Support two developer patterns** for implementing task-backed tools:
-   - **Simple (Activity-based):** A tool's work is a single function. The
-     library wraps it in an auto-generated orchestration.
-   - **Advanced (Orchestration-based):** A tool's work is a full durable
-     orchestration with multiple steps, retries, fan-out/fan-in, etc.
-3. **Demonstrate DTS value proposition:** Reliability, observability (DTS
-   Dashboard), and managed infrastructure.
-4. **Create a reusable library** (`Microsoft.DurableTask.Mcp`) that any MCP
-   server developer can reference.
-5. **Provide sample applications** demonstrating both Streamable HTTP and stdio
-   transports.
+   - **Simple (Activity-based):** A tool's work is a single function. The library wraps it in an
+     auto-generated orchestration.
+   - **Advanced (Orchestration-based):** A tool's work is a full durable orchestration with multiple
+     steps, retries, fan-out/fan-in, etc.
+3. **Demonstrate DTS value proposition:** Reliability, observability (DTS Dashboard), and managed
+   infrastructure.
+4. **Create a reusable library** (`Microsoft.DurableTask.Mcp`) that any MCP server developer can
+   reference.
+5. **Provide sample applications** demonstrating both Streamable HTTP and stdio transports.
 
 ### Secondary Goals
 
-1. Capture **spec feedback and limitations** discovered during implementation
-   for the MCP Task specification authors.
-2. Support **human-in-the-loop** scenarios via MCP's `input_required` status
-   mapped to Durable Task `WaitForExternalEvent`.
-3. Support both the **DTS emulator** (Docker, local dev) and **Azure DTS**
-   (production) via connection string configuration.
+1. Capture **spec feedback and limitations** discovered during implementation for the MCP Task
+   specification authors.
+2. Support **human-in-the-loop** scenarios via MCP's `input_required` status mapped to Durable Task
+   `WaitForExternalEvent`.
+3. Support both the **DTS emulator** (Docker, local dev) and **Azure DTS** (production) via
+   connection string configuration.
 
 ### Non-Goals (for this prototype)
 
@@ -74,9 +65,8 @@ with built-in reliability, observability, and scalability.
 
 ### Scenario 1: Simple Long-Running Tool (Activity-Based)
 
-A developer wants to expose a tool called `process_data` that performs
-CPU-intensive or I/O-heavy work. The tool runs for 30+ seconds and should not
-block the MCP request/response cycle.
+A developer wants to expose a tool called `process_data` that performs CPU-intensive or I/O-heavy
+work. The tool runs for 30+ seconds and should not block the MCP request/response cycle.
 
 **Developer experience — tool handler:**
 
@@ -152,8 +142,8 @@ public class ProcessDataActivity
 
 ### Scenario 2: Multi-Step Pipeline Tool (Orchestration-Based)
 
-A developer wants to expose a tool called `run_pipeline` that orchestrates
-multiple steps: validation, processing, and notification.
+A developer wants to expose a tool called `run_pipeline` that orchestrates multiple steps:
+validation, processing, and notification.
 
 **Developer experience — tool handler:**
 
@@ -228,18 +218,16 @@ public class RunPipelineOrchestrator
 
 ### Scenario 3: Task Cancellation
 
-A client starts a long-running task, then sends `tasks/cancel`. The MCP
-server terminates the underlying Durable Task orchestration, and the task
-transitions to `cancelled` status.
+A client starts a long-running task, then sends `tasks/cancel`. The MCP server terminates the
+underlying Durable Task orchestration, and the task transitions to `cancelled` status.
 
 ### Scenario 4: Human-in-the-Loop (Approval Workflow)
 
-An orchestration reaches a point where it needs human approval. It sets its
-custom status to `"input_required"` and suspends on an external event. The
-MCP task store maps this to the MCP `input_required` status, signaling to
-the client that input is needed. The client gathers the decision (e.g., via
-elicitation) and invokes a second tool that raises the external event,
-resuming the orchestration.
+An orchestration reaches a point where it needs human approval. It sets its custom status to
+`"input_required"` and suspends on an external event. The MCP task store maps this to the MCP
+`input_required` status, signaling to the client that input is needed. The client gathers the
+decision (e.g., via elicitation) and invokes a second tool that raises the external event, resuming
+the orchestration.
 
 **Developer experience — orchestration:**
 
@@ -297,10 +285,9 @@ public class SubmitApprovalTool(DurableTaskClient client)
 }
 ```
 
-This pattern is powerful because the orchestration consumes **zero compute
-resources** while waiting for the external event. The Durable Task
-Scheduler durably persists the suspended state, so the orchestration
-survives server restarts and can wait for hours or days.
+This pattern is powerful because the orchestration consumes **zero compute resources** while waiting
+for the external event. The Durable Task Scheduler durably persists the suspended state, so the
+orchestration survives server restarts and can wait for hours or days.
 
 ## 4. Architecture Overview
 

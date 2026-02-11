@@ -13,6 +13,7 @@ namespace StdioServer.Tools;
 /// A simple long-running tool for the stdio transport sample.
 /// Identical pattern to the Streamable HTTP sample's ProcessDataTool.
 /// </summary>
+[McpServerToolType]
 public class SimpleProcessDataTool(DurableTaskClient client)
 {
     [McpServerTool(

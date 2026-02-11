@@ -16,6 +16,7 @@ namespace StreamableHttpServer.Tools;
 /// uses <see cref="McpOrchestrationExtensions.SetMcpStatus"/> to report
 /// progress to MCP clients.
 /// </summary>
+[McpServerToolType]
 public class RunPipelineTool(DurableTaskClient client)
 {
     [McpServerTool(

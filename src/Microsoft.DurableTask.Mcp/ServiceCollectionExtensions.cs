@@ -6,6 +6,7 @@ using Microsoft.DurableTask.Mcp;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol;
+using ModelContextProtocol.Server;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
@@ -33,7 +34,9 @@ public static class DurableTaskMcpServiceCollectionExtensions
             builder.Services.Configure(configure);
         }
 
-        builder.Services.TryAddSingleton<IMcpTaskStore>(sp =>
+        // Register the DurableTaskMcpTaskStore as a singleton.
+        // We intentionally don't depend on IOptions<McpServerOptions> to avoid circular dependencies.
+        builder.Services.TryAddSingleton<DurableTaskMcpTaskStore>(sp =>
         {
             DurableTaskClient client = sp.GetRequiredService<DurableTaskClient>();
             IOptions<DurableTaskMcpOptions>? options = sp.GetService<IOptions<DurableTaskMcpOptions>>();
@@ -41,6 +44,26 @@ public static class DurableTaskMcpServiceCollectionExtensions
             return new DurableTaskMcpTaskStore(client, options, logger);
         });
 
+        builder.Services.TryAddSingleton<IMcpTaskStore>(sp => sp.GetRequiredService<DurableTaskMcpTaskStore>());
+
+        // Wire the task store into McpServerOptions so the MCP SDK recognizes task support.
+        // We use IPostConfigureOptions to avoid circular dependency with IOptions<McpServerOptions>.
+        builder.Services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<IPostConfigureOptions<McpServerOptions>, PostConfigureMcpServerTaskStore>());
+
         return builder;
+    }
+
+    /// <summary>
+    /// Post-configures <see cref="McpServerOptions"/> to set the <see cref="McpServerOptions.TaskStore"/>
+    /// from the DI-registered <see cref="DurableTaskMcpTaskStore"/> when one is not already set.
+    /// </summary>
+    sealed class PostConfigureMcpServerTaskStore(DurableTaskMcpTaskStore taskStore)
+        : IPostConfigureOptions<McpServerOptions>
+    {
+        public void PostConfigure(string? name, McpServerOptions options)
+        {
+            options.TaskStore ??= taskStore;
+        }
     }
 }
