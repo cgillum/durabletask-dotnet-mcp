@@ -13,16 +13,9 @@ orchestration patterns.
 
 ## Starting the DTS Emulator
 
-**Option A — Docker:**
-
 ```bash
 docker run -d -p 8080:8080 -p 8082:8082 mcr.microsoft.com/dts/dts-emulator:latest
 ```
-
-**Option B — Standalone binary:**
-
-Download the emulator from the [DTS emulator releases
-page](https://github.com/microsoft/durabletask-scheduler/releases) and run it directly.
 
 The emulator provides:
 
@@ -56,10 +49,6 @@ $env:DurableTask__ConnectionString = "Endpoint=https://..."
 From this directory:
 
 ```bash
-dotnet run
-```
-
-```powershell
 dotnet run
 ```
 

@@ -41,22 +41,9 @@ MCP Client  ──────►  MCP Server (ASP.NET Core / stdio)
 
 ### 1. Start the DTS Emulator
 
-**Option A — Docker:**
-
 ```bash
-docker run -d -p 8080:8080 -p 8082:8082 \
-  mcr.microsoft.com/dts/dts-emulator:latest
+docker run -d -p 8080:8080 -p 8082:8082 mcr.microsoft.com/dts/dts-emulator:latest
 ```
-
-```powershell
-docker run -d -p 8080:8080 -p 8082:8082 `
-  mcr.microsoft.com/dts/dts-emulator:latest
-```
-
-**Option B — Standalone binary:**
-
-Download the emulator from the [DTS emulator releases
-page](https://github.com/microsoft/durabletask-scheduler/releases) and run it directly.
 
 The emulator exposes a single task hub named `default` on port 8080, and a dashboard on port 8082.
 

@@ -13,22 +13,9 @@ transport, such as Claude Desktop or VS Code.
 
 ## Starting the DTS Emulator
 
-**Option A — Docker:**
-
 ```bash
-docker run -d -p 8080:8080 -p 8082:8082 \
-  mcr.microsoft.com/dts/dts-emulator:latest
+docker run -d -p 8080:8080 -p 8082:8082 mcr.microsoft.com/dts/dts-emulator:latest
 ```
-
-```powershell
-docker run -d -p 8080:8080 -p 8082:8082 `
-  mcr.microsoft.com/dts/dts-emulator:latest
-```
-
-**Option B — Standalone binary:**
-
-Download the emulator from the [DTS emulator releases
-page](https://github.com/microsoft/durabletask-scheduler/releases) and run it directly.
 
 The emulator provides:
 
@@ -40,10 +27,6 @@ The emulator provides:
 From this directory:
 
 ```bash
-dotnet run
-```
-
-```powershell
 dotnet run
 ```
 
