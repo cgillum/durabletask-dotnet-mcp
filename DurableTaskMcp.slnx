@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/Microsoft.DurableTask.Mcp/Microsoft.DurableTask.Mcp.csproj" />
+  <Project Path="samples/StreamableHttpServer/StreamableHttpServer.csproj" />
+  <Project Path="samples/StdioServer/StdioServer.csproj" />
+  <Project Path="tests/Microsoft.DurableTask.Mcp.Tests/Microsoft.DurableTask.Mcp.Tests.csproj" />
+</Solution>

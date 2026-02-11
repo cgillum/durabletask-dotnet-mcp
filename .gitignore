@@ -1,0 +1,7 @@
+# DurableTaskMcp
+
+bin/
+obj/
+*.user
+*.suo
+.vs/
