@@ -8,10 +8,17 @@ using ModelContextProtocol.Protocol;
 
 namespace Microsoft.DurableTask.Mcp.Tests;
 
+/// <summary>
+/// Integration tests for <see cref="DurableTaskMcpTaskStore"/> against the DTS emulator.
+/// </summary>
+/// <remarks>
+/// Tests run sequentially within the "DtsEmulator" collection to avoid contention
+/// on the shared task hub.
+/// </remarks>
+[Collection("DtsEmulator")]
 [Trait("Category", "Integration")]
-public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture) : IClassFixture<DtsEmulatorFixture>
+public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
 {
-
     [SkipIfNoEmulator]
     [Trait("Category", "Integration")]
     public async Task CreateTaskAsync_ReturnsWorkingStatus()
@@ -37,7 +44,7 @@ public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
 
     [SkipIfNoEmulator]
     [Trait("Category", "Integration")]
-    public async Task GetTaskAsync_ReturnsLiveStatus_AfterOrchestrationStarts()
+    public async Task GetTaskAsync_ReturnsLiveStatus_AfterOrchestrationCompletes()
     {
         // Arrange
         DurableTaskMcpOptions options = new() { QueryBackendForStatus = true };
@@ -56,15 +63,18 @@ public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
             "TestOrchestration",
             new StartOrchestrationOptions(created.TaskId));
 
-        // Give the orchestration time to start
-        await Task.Delay(TimeSpan.FromSeconds(3));
+        // Wait for the orchestration to complete so the status is deterministic
+        await fixture.Client.WaitForInstanceCompletionAsync(
+            created.TaskId,
+            cancellation: new CancellationTokenSource(TimeSpan.FromSeconds(60)).Token);
 
         // Act
         McpTask? retrieved = await store.GetTaskAsync(created.TaskId);
 
-        // Assert
+        // Assert — should reflect the completed orchestration status from DTS
         Assert.NotNull(retrieved);
-        Assert.NotNull(retrieved.TaskId);
+        Assert.Equal(created.TaskId, retrieved.TaskId);
+        Assert.Equal(McpTaskStatus.Completed, retrieved.Status);
     }
 
     [SkipIfNoEmulator]
@@ -83,21 +93,27 @@ public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
 
         McpTask created = await store.CreateTaskAsync(taskParams, requestId, request);
 
-        // Schedule an orchestration that will run long enough for us to cancel
+        // Schedule the long-running orchestration so it stays in Running state
         await fixture.Client.ScheduleNewOrchestrationInstanceAsync(
-            "TestOrchestration",
+            "SlowOrchestration",
             new StartOrchestrationOptions(created.TaskId));
+
+        // Wait for it to be running before cancelling
+        await fixture.Client.WaitForInstanceStartAsync(
+            created.TaskId,
+            cancellation: new CancellationTokenSource(TimeSpan.FromSeconds(60)).Token);
 
         // Act
         McpTask cancelled = await store.CancelTaskAsync(created.TaskId);
 
-        // Assert
+        // Assert — store reports cancelled immediately
         Assert.Equal(McpTaskStatus.Cancelled, cancelled.Status);
 
         // Verify the orchestration is terminated in DTS
-        await Task.Delay(TimeSpan.FromSeconds(2));
-        OrchestrationMetadata? metadata = await fixture.Client.GetInstanceAsync(created.TaskId);
-        Assert.NotNull(metadata);
+        OrchestrationMetadata metadata = await fixture.Client.WaitForInstanceCompletionAsync(
+            created.TaskId,
+            cancellation: new CancellationTokenSource(TimeSpan.FromSeconds(60)).Token);
+
         Assert.Equal(OrchestrationRuntimeStatus.Terminated, metadata.RuntimeStatus);
     }
 
@@ -117,13 +133,14 @@ public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
 
         McpTask created = await store.CreateTaskAsync(taskParams, requestId, request);
 
-        // Schedule an orchestration so DTS has something to list
+        // Schedule an orchestration and wait for it to complete
         await fixture.Client.ScheduleNewOrchestrationInstanceAsync(
             "TestOrchestration",
             new StartOrchestrationOptions(created.TaskId));
 
-        // Give the orchestration time to register
-        await Task.Delay(TimeSpan.FromSeconds(2));
+        await fixture.Client.WaitForInstanceCompletionAsync(
+            created.TaskId,
+            cancellation: new CancellationTokenSource(TimeSpan.FromSeconds(60)).Token);
 
         // Act
         ListTasksResult result = await store.ListTasksAsync();
