@@ -82,8 +82,8 @@ public sealed class DurableTaskMcpTaskStore(
             throw new InvalidOperationException($"Task ID collision: {taskId}");
         }
 
-        this.log.LogInformation(
-            "Created MCP task {TaskId} (session: {SessionId}, TTL: {Ttl})",
+        Log.TaskCreated(
+            this.log,
             taskId,
             sessionId ?? "(none)",
             ttl?.ToString() ?? "none");
@@ -123,10 +123,10 @@ public sealed class DurableTaskMcpTaskStore(
                             metadata.RuntimeStatus,
                             metadata.SerializedCustomStatus);
 
-                    this.log.LogDebug(
-                        "Task {TaskId} backend status: {RuntimeStatus} -> {McpStatus} (customStatus: {CustomStatus})",
+                    Log.BackendStatusMapped(
+                        this.log,
                         taskId,
-                        metadata.RuntimeStatus,
+                        metadata.RuntimeStatus.ToString(),
                         mappedStatus,
                         metadata.SerializedCustomStatus ?? "(null)");
 
@@ -143,20 +143,12 @@ public sealed class DurableTaskMcpTaskStore(
                 }
                 else
                 {
-                    this.log.LogDebug(
-                        "Task {TaskId} has no orchestration instance in DTS yet, using cached status ({CachedStatus})",
-                        taskId,
-                        entry.Status);
+                    Log.NoOrchestrationInstanceFound(this.log, taskId, entry.Status);
                 }
             }
             catch (Exception ex)
             {
-                this.log.LogWarning(
-                    ex,
-                    "Failed to query DTS for task {TaskId} status (cached: {CachedStatus}). " +
-                    "Verify the DTS endpoint is reachable and the task hub name is correct.",
-                    taskId,
-                    entry.Status);
+                Log.BackendStatusQueryFailed(this.log, ex, taskId, entry.Status);
             }
         }
 
@@ -205,7 +197,7 @@ public sealed class DurableTaskMcpTaskStore(
 
             if (this.tasks.TryUpdate(taskId, updated, entry))
             {
-                this.log.LogDebug("Stored result for task {TaskId} with status {Status}", taskId, status);
+                Log.TaskResultStored(this.log, taskId, status);
                 return Task.FromResult(updated.ToMcpTask());
             }
         }
@@ -231,7 +223,7 @@ public sealed class DurableTaskMcpTaskStore(
         // read its output. This survives server restarts.
         try
         {
-            this.log.LogDebug("Retrieving result for task {TaskId} from DTS via WaitForInstanceCompletionAsync", taskId);
+            Log.RetrievingResultFromDts(this.log, taskId);
 
             OrchestrationMetadata metadata = await this.durableClient.WaitForInstanceCompletionAsync(
                 taskId,
@@ -241,32 +233,20 @@ public sealed class DurableTaskMcpTaskStore(
             string? output = metadata.SerializedOutput;
             if (output is not null)
             {
-                this.log.LogDebug(
-                    "Retrieved result for task {TaskId} from DTS (status: {RuntimeStatus})",
-                    taskId,
-                    metadata.RuntimeStatus);
+                Log.ResultRetrievedFromDts(this.log, taskId, metadata.RuntimeStatus.ToString());
                 return JsonDocument.Parse(output).RootElement.Clone();
             }
 
-            this.log.LogWarning(
-                "Orchestration {TaskId} completed with status {RuntimeStatus} but produced no output",
-                taskId,
-                metadata.RuntimeStatus);
+            Log.OrchestrationCompletedWithoutOutput(this.log, taskId, metadata.RuntimeStatus.ToString());
         }
         catch (OperationCanceledException)
         {
-            this.log.LogWarning(
-                "Result retrieval for task {TaskId} was cancelled (likely TTL expiration or client disconnect)",
-                taskId);
+            Log.ResultRetrievalCancelled(this.log, taskId);
             throw;
         }
         catch (Exception ex)
         {
-            this.log.LogWarning(
-                ex,
-                "Failed to retrieve result from DTS for task {TaskId}, falling back to cached result. " +
-                "Verify the DTS endpoint is reachable.",
-                taskId);
+            Log.ResultRetrievalFailed(this.log, ex, taskId);
         }
 
         // Fallback to the in-memory cached result stored by StoreTaskResultAsync
@@ -364,11 +344,9 @@ public sealed class DurableTaskMcpTaskStore(
         }
         catch (Exception ex)
         {
-            this.log.LogWarning(
+            Log.ListTasksQueryFailed(
+                this.log,
                 ex,
-                "Failed to query DTS for task list (cursor: {Cursor}, session: {SessionId}). " +
-                "Falling back to in-memory cache ({CachedCount} tasks). " +
-                "Verify the DTS endpoint is reachable and the task hub name is correct.",
                 cursor ?? "(none)",
                 sessionId ?? "(none)",
                 this.tasks.Count);
@@ -416,10 +394,7 @@ public sealed class DurableTaskMcpTaskStore(
             // If already terminal, return unchanged
             if (StatusMapping.IsTerminal(entry.Status))
             {
-                this.log.LogDebug(
-                    "Task {TaskId} is already in terminal state {Status}, skipping cancellation",
-                    taskId,
-                    entry.Status);
+                Log.CancelSkippedAlreadyTerminal(this.log, taskId, entry.Status);
                 return entry.ToMcpTask();
             }
 
@@ -427,15 +402,11 @@ public sealed class DurableTaskMcpTaskStore(
             try
             {
                 await this.durableClient.TerminateInstanceAsync(taskId, "Cancelled via MCP tasks/cancel", cancellationToken);
-                this.log.LogInformation("Terminated orchestration {InstanceId} via MCP task cancellation", taskId);
+                Log.OrchestrationTerminated(this.log, taskId);
             }
             catch (Exception ex)
             {
-                this.log.LogWarning(
-                    ex,
-                    "Failed to terminate orchestration {InstanceId} during task cancellation. " +
-                    "The orchestration may not exist in DTS yet or the endpoint may be unreachable.",
-                    taskId);
+                Log.OrchestrationTerminateFailed(this.log, ex, taskId);
             }
 
             TaskEntry updated = new(entry)
