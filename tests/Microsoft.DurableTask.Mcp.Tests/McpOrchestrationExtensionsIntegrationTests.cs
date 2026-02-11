@@ -21,7 +21,6 @@ namespace Microsoft.DurableTask.Mcp.Tests;
 public class McpOrchestrationExtensionsIntegrationTests(DtsEmulatorFixture fixture)
 {
     [SkipIfNoEmulator]
-    [Trait("Category", "Integration")]
     public async Task SetMcpStatus_SetsCorrectCustomStatus_WhenOrchestrationCompletes()
     {
         // Arrange — schedule the test orchestration which calls SetMcpStatus
@@ -47,7 +46,6 @@ public class McpOrchestrationExtensionsIntegrationTests(DtsEmulatorFixture fixtu
     }
 
     [SkipIfNoEmulator]
-    [Trait("Category", "Integration")]
     public async Task SetMcpStatus_CustomStatusVisibleAfterCompletion()
     {
         // Arrange — schedule the test orchestration
@@ -77,7 +75,6 @@ public class McpOrchestrationExtensionsIntegrationTests(DtsEmulatorFixture fixtu
     }
 
     [SkipIfNoEmulator]
-    [Trait("Category", "Integration")]
     public async Task StatusMapping_MapsCompletedOrchestration_ToMcpCompleted()
     {
         // Arrange

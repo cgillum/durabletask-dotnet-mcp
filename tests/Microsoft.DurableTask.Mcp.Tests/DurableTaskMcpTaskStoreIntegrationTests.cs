@@ -20,7 +20,6 @@ namespace Microsoft.DurableTask.Mcp.Tests;
 public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
 {
     [SkipIfNoEmulator]
-    [Trait("Category", "Integration")]
     public async Task CreateTaskAsync_ReturnsWorkingStatus()
     {
         // Arrange
@@ -43,7 +42,6 @@ public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
     }
 
     [SkipIfNoEmulator]
-    [Trait("Category", "Integration")]
     public async Task GetTaskAsync_ReturnsLiveStatus_AfterOrchestrationCompletes()
     {
         // Arrange
@@ -78,7 +76,6 @@ public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
     }
 
     [SkipIfNoEmulator]
-    [Trait("Category", "Integration")]
     public async Task CancelTaskAsync_TerminatesOrchestration()
     {
         // Arrange
@@ -118,7 +115,6 @@ public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
     }
 
     [SkipIfNoEmulator]
-    [Trait("Category", "Integration")]
     public async Task ListTasksAsync_ReturnsInstancesFromDts()
     {
         // Arrange

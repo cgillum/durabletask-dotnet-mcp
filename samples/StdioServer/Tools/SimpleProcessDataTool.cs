@@ -28,7 +28,7 @@ public class SimpleProcessDataTool(DurableTaskClient client)
     {
         string instanceId = McpTaskContext.CurrentTaskId ?? Guid.NewGuid().ToString();
 
-        SimpleProcessDataInput input = new SimpleProcessDataInput(itemCount, delayPerItemSeconds);
+        SimpleProcessDataInput input = new(itemCount, delayPerItemSeconds);
 
         await client.ScheduleNewOrchestrationInstanceAsync(
             nameof(SimpleProcessDataOrchestrator),

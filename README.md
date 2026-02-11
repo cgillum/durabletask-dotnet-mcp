@@ -137,8 +137,13 @@ A tool that processes N data items with simulated delay. Uses a wrapper orchestr
 
 ```json
 {
-"method": "tools/call", "params": { "name": "process_data", "arguments": { "itemCount": 10,
-  "delayPerItemSeconds": 3 }, "task": { "ttl": 300000 } } }
+  "method": "tools/call",
+  "params": {
+    "name": "process_data",
+    "arguments": { "itemCount": 10, "delayPerItemSeconds": 3 },
+    "task": { "ttl": 300000 }
+  }
+}
 ```
 
 ### 2. Multi-Step Pipeline (`run_pipeline`)
@@ -147,8 +152,17 @@ A tool that orchestrates three stages: validation → processing → notificatio
 
 ```json
 {
-"method": "tools/call", "params": { "name": "run_pipeline", "arguments": { "dataDescription": "Q1
-  sales data", "itemCount": 5, "notifyEmail": "manager@example.com" }, "task": {} } }
+  "method": "tools/call",
+  "params": {
+    "name": "run_pipeline",
+    "arguments": {
+      "dataDescription": "Q1 sales data",
+      "itemCount": 5,
+      "notifyEmail": "manager@example.com"
+    },
+    "task": {}
+  }
+}
 ```
 
 ### 3. Human-in-the-Loop (`approval_workflow`)
@@ -158,16 +172,29 @@ for a decision.
 
 ```json
 {
-"method": "tools/call", "params": { "name": "approval_workflow", "arguments": {
-  "requestDescription": "Server upgrade", "amount": 5000 }, "task": {} } }
+  "method": "tools/call",
+  "params": {
+    "name": "approval_workflow",
+    "arguments": { "requestDescription": "Server upgrade", "amount": 5000 },
+    "task": {}
+  }
+}
 ```
 
 Then submit the approval via a separate tool call:
 
 ```json
 {
-"method": "tools/call", "params": { "name": "submit_approval", "arguments": { "workflowId": "<taskId
-  from above>", "approved": true, "comment": "Looks good" } } }
+  "method": "tools/call",
+  "params": {
+    "name": "submit_approval",
+    "arguments": {
+      "workflowId": "<taskId from above>",
+      "approved": true,
+      "comment": "Looks good"
+    }
+  }
+}
 ```
 
 ### 4. Task Cancellation
@@ -175,8 +202,7 @@ Then submit the approval via a separate tool call:
 Cancel a running task, which terminates the underlying orchestration.
 
 ```json
-{
-"method": "tasks/cancel", "params": { "taskId": "<taskId>" } }
+{ "method": "tasks/cancel", "params": { "taskId": "<taskId>" } }
 ```
 
 ## Configuration
@@ -185,17 +211,20 @@ Cancel a running task, which terminates the underlying orchestration.
 
 ```json
 {
-"DurableTask": { "ConnectionString":
-  "Endpoint=http://localhost:8080;TaskHub=default;Authentication=None" } }
+  "DurableTask": {
+    "ConnectionString": "Endpoint=http://localhost:8080;TaskHub=default;Authentication=None"
+  }
+}
 ```
 
 ### Azure DTS (Production)
 
 ```json
 {
-"DurableTask": { "ConnectionString":
-  "Endpoint=https://myscheduler.westus2.durabletask.io;TaskHub=default;Authentication=DefaultAzure"
-  } }
+  "DurableTask": {
+    "ConnectionString": "Endpoint=https://myscheduler.westus2.durabletask.io;TaskHub=default;Authentication=DefaultAzure"
+  }
+}
 ```
 
 ## Key Design Decisions

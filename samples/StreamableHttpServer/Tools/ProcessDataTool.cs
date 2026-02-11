@@ -30,7 +30,7 @@ public class ProcessDataTool(DurableTaskClient client)
         // Get the MCP task ID from the execution context to use as the orchestration instance ID
         string instanceId = McpTaskContext.CurrentTaskId ?? Guid.NewGuid().ToString();
 
-        ProcessDataInput input = new ProcessDataInput(itemCount, delayPerItemSeconds);
+        ProcessDataInput input = new(itemCount, delayPerItemSeconds);
 
         // Schedule a simple orchestration that calls the ProcessData activity
         await client.ScheduleNewOrchestrationInstanceAsync(

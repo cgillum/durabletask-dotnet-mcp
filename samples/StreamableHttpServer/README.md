@@ -16,13 +16,7 @@ orchestration patterns.
 **Option A — Docker:**
 
 ```bash
-docker run -d -p 8080:8080 -p 8082:8082 \
-  mcr.microsoft.com/dts/dts-emulator:latest
-```
-
-```powershell
-docker run -d -p 8080:8080 -p 8082:8082 `
-  mcr.microsoft.com/dts/dts-emulator:latest
+docker run -d -p 8080:8080 -p 8082:8082 mcr.microsoft.com/dts/dts-emulator:latest
 ```
 
 **Option B — Standalone binary:**
@@ -88,8 +82,12 @@ Example request:
 
 ```json
 {
-"method": "tools/call", "params": { "name": "process_data", "arguments": { "itemCount": 5,
-  "delayPerItemSeconds": 2 } } }
+  "method": "tools/call",
+  "params": {
+    "name": "process_data",
+    "arguments": { "itemCount": 5, "delayPerItemSeconds": 2 }
+  }
+}
 ```
 
 ### `run_pipeline` — Multi-Step Orchestration
@@ -107,8 +105,16 @@ Example request:
 
 ```json
 {
-"method": "tools/call", "params": { "name": "run_pipeline", "arguments": { "dataDescription": "Q1
-  sales data", "itemCount": 5, "notifyEmail": "manager@example.com" } } }
+  "method": "tools/call",
+  "params": {
+    "name": "run_pipeline",
+    "arguments": {
+      "dataDescription": "Q1 sales data",
+      "itemCount": 5,
+      "notifyEmail": "manager@example.com"
+    }
+  }
+}
 ```
 
 ### `approval_workflow` + `submit_approval` — Human-in-the-Loop
@@ -120,16 +126,28 @@ Start the workflow:
 
 ```json
 {
-"method": "tools/call", "params": { "name": "approval_workflow", "arguments": {
-  "requestDescription": "Server upgrade", "amount": 5000 } } }
+  "method": "tools/call",
+  "params": {
+    "name": "approval_workflow",
+    "arguments": { "requestDescription": "Server upgrade", "amount": 5000 }
+  }
+}
 ```
 
 Then approve or reject:
 
 ```json
 {
-"method": "tools/call", "params": { "name": "submit_approval", "arguments": { "workflowId": "<taskId
-  from above>", "approved": true, "comment": "Looks good" } } }
+  "method": "tools/call",
+  "params": {
+    "name": "submit_approval",
+    "arguments": {
+      "workflowId": "<taskId from above>",
+      "approved": true,
+      "comment": "Looks good"
+    }
+  }
+}
 ```
 
 ## Viewing Orchestration History

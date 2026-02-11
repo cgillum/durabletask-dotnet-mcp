@@ -237,7 +237,8 @@ public sealed class DurableTaskMcpTaskStore(
             if (output is not null)
             {
                 Log.ResultRetrievedFromDts(this.log, taskId, metadata.RuntimeStatus.ToString());
-                return JsonDocument.Parse(output).RootElement.Clone();
+                using JsonDocument doc = JsonDocument.Parse(output);
+                return doc.RootElement.Clone();
             }
 
             Log.OrchestrationCompletedWithoutOutput(this.log, taskId, metadata.RuntimeStatus.ToString());
@@ -304,7 +305,8 @@ public sealed class DurableTaskMcpTaskStore(
         // Query DTS for orchestration instances and map to MCP tasks.
         // Filter by session ID using in-memory metadata (DTS doesn't natively
         // store session IDs; see design.md §7.3).
-        List<McpTask> page = [];
+        List<McpTask> taskList = [];
+        string? nextCursor = null;
 
         try
         {
@@ -317,32 +319,37 @@ public sealed class DurableTaskMcpTaskStore(
             AsyncPageable<OrchestrationMetadata> results =
                 this.durableClient.GetAllInstancesAsync(query);
 
-            await foreach (OrchestrationMetadata metadata in results.WithCancellation(cancellationToken))
+            // Use AsPages() to capture the continuation token for pagination
+            await foreach (Page<OrchestrationMetadata> page in
+                results.AsPages().WithCancellation(cancellationToken))
             {
-                // Filter by session if required
-                if (sessionId is not null
-                    && this.tasks.TryGetValue(metadata.InstanceId, out TaskEntry? entry)
-                    && entry.SessionId != sessionId)
+                foreach (OrchestrationMetadata metadata in page.Values)
                 {
-                    continue;
+                    // Filter by session if required
+                    if (sessionId is not null
+                        && this.tasks.TryGetValue(metadata.InstanceId, out TaskEntry? entry)
+                        && entry.SessionId != sessionId)
+                    {
+                        continue;
+                    }
+
+                    (McpTaskStatus mappedStatus, string? message) =
+                        StatusMapping.ToMcpStatus(metadata.RuntimeStatus, metadata.SerializedCustomStatus);
+
+                    taskList.Add(new McpTask
+                    {
+                        TaskId = metadata.InstanceId,
+                        Status = mappedStatus,
+                        StatusMessage = message,
+                        CreatedAt = metadata.CreatedAt,
+                        LastUpdatedAt = metadata.LastUpdatedAt,
+                    });
                 }
 
-                (McpTaskStatus mappedStatus, string? message) =
-                    StatusMapping.ToMcpStatus(metadata.RuntimeStatus, metadata.SerializedCustomStatus);
+                nextCursor = page.ContinuationToken;
 
-                page.Add(new McpTask
-                {
-                    TaskId = metadata.InstanceId,
-                    Status = mappedStatus,
-                    StatusMessage = message,
-                    CreatedAt = metadata.CreatedAt,
-                    LastUpdatedAt = metadata.LastUpdatedAt,
-                });
-
-                if (page.Count >= this.mcpOptions.PageSize)
-                {
-                    break;
-                }
+                // Only process the first page; the cursor handles further pagination
+                break;
             }
         }
         catch (Exception ex)
@@ -363,7 +370,7 @@ public sealed class DurableTaskMcpTaskStore(
                 fallback = fallback.Where(e => string.CompareOrdinal(e.TaskId, cursor) > 0);
             }
 
-            page = fallback
+            taskList = fallback
                 .OrderBy(e => e.TaskId, StringComparer.Ordinal)
                 .Take(this.mcpOptions.PageSize)
                 .Select(e => e.ToMcpTask())
@@ -372,7 +379,8 @@ public sealed class DurableTaskMcpTaskStore(
 
         return new ListTasksResult
         {
-            Tasks = [.. page],
+            Tasks = [.. taskList],
+            NextCursor = nextCursor,
         };
     }
 
