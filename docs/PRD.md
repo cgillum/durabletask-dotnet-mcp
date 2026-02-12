@@ -310,7 +310,6 @@ orchestration survives server restarts and can wait for hours or days.
 │  │  DurableTaskMcpTaskStore : IMcpTaskStore  │  │
 │  │  (Microsoft.DurableTask.Mcp library)      │  │
 │  │  - Maps MCP tasks ↔ orchestration inst.   │  │
-│  │  - Creates orchestrations on task create  │  │
 │  │  - Queries orch. status for tasks/get     │  │
 │  │  - Retrieves orch. output for tasks/result│  │
 │  │  - Terminates orch. for tasks/cancel      │  │
@@ -367,7 +366,6 @@ orchestration survives server restarts and can wait for hours or days.
 2. **`samples/StreamableHttpServer`** — ASP.NET Core MCP server sample
    - Streamable HTTP transport
    - All four tool scenarios
-   - Docker Compose for DTS emulator
 
 3. **`samples/StdioServer`** — Console MCP server sample
    - Stdio transport
@@ -389,4 +387,5 @@ orchestration survives server restarts and can wait for hours or days.
 
 ## 9. Open Questions & Spec Feedback
 
-_To be populated during implementation. See `docs/spec-feedback.md` once created._
+See [spec-feedback.md](spec-feedback.md) for detailed observations discovered during
+implementation, covering both MCP Task specification issues and MCP C# SDK implementation issues.

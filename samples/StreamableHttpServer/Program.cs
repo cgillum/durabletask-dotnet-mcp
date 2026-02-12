@@ -46,9 +46,8 @@ builder.Services.AddMcpServer(options =>
     options.SendTaskStatusNotifications = true;
 
     // Disable request scoping so that tool classes resolved via DI survive
-    // beyond the initial HTTP request. This is required for task-backed
-    // (long-running) tool execution, where the tool runs in a background task
-    // after the HTTP response has already been sent.
+    // beyond the initial request. This is required for task-backed
+    // (long-running) tool execution, where the tool runs in a background task.
     options.ScopeRequests = false;
 })
 .AddDurableTaskMcpTaskStore()

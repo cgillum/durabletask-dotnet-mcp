@@ -200,3 +200,59 @@ catch block.
 `OnTaskTtlExpiredAsync(taskId)`) that the SDK invokes when the TTL fires. This would let the task
 store handle backend cleanup directly, without depending on the tool handler's `CancellationToken`
 propagation.
+
+## 14. `ScopeRequests` Incompatible with Task-Backed Execution (SDK)
+
+**Issue:** When `McpServerOptions.ScopeRequests` is `true` (the default), the MCP SDK creates a
+scoped DI container for each request. For task-backed tool execution, the SDK returns the task
+reference immediately and runs the tool in a background `Task.Run`. By the time the tool executes,
+the scoped DI container has been disposed, causing `ObjectDisposedException` when the tool resolves
+services like `DurableTaskClient`.
+
+**Affected transports:** Both Streamable HTTP and stdio. For HTTP, the scope is tied to the HTTP
+request lifetime. For stdio, the scope is tied to the JSON-RPC message processing.
+
+**Current workaround:** Set `options.ScopeRequests = false` in the server configuration. This is
+required for any server that uses task-backed (long-running) tool execution.
+
+**Suggestion:** The SDK should automatically use a non-scoped (or long-lived) service provider for
+task-backed tool execution, regardless of the `ScopeRequests` setting. The scoping should apply to
+the synchronous request handling, not to the background task execution.
+
+## 15. `GetTaskResultAsync` Return Type Not Documented (SDK)
+
+**Issue:** The `IMcpTaskStore.GetTaskResultAsync` method returns `Task<JsonElement>`, but the
+expected shape of the `JsonElement` is not documented. The MCP SDK's internal implementation
+(in `ExecuteToolAsTaskAsync`) stores a serialized `CallToolResult` object (with `content` array
+and `isError` flag). However, for external backends, the natural result is the execution engine's
+raw output (e.g., a serialized string or JSON object).
+
+**Problem:** Returning a raw value (e.g., a JSON string) instead of a `CallToolResult` object
+causes the MCP Inspector to fail with a Zod validation error: `"expected": "object"` at the
+`result` path.
+
+**Current workaround:** Our `GetTaskResultAsync` wraps the DTS orchestration output in a
+`CallToolResult`-shaped JSON object (`{"content":[{"type":"text","text":"..."}]}`).
+
+**Suggestion:** Document the expected return format of `GetTaskResultAsync` in the interface
+contract. Alternatively, have the SDK wrap the result automatically if it's not already a
+`CallToolResult` object.
+
+## 16. Task Metadata Not Durable Across Server Restarts (Both)
+
+**Issue:** The `IMcpTaskStore` interface stores task metadata (TTL, PollInterval, SessionId) in the
+store implementation. For in-memory stores, this metadata is lost when the server restarts. However,
+for durable backends like DTS, the orchestration instances persist across restarts.
+
+**Problem:** After a server restart, `ListTasksAsync` returns orchestration instances from DTS but
+without TTL or PollInterval metadata. The `CreateTaskAsync` call that originally set these values
+happened in a previous server lifetime. This creates inconsistency: tasks are visible but lack
+metadata that clients may depend on.
+
+**Current workaround:** Use configured defaults (`DefaultTtl`, `PollInterval` from options) as
+fallback values for tasks without in-memory metadata.
+
+**Suggestion:** Consider adding a mechanism for stores to persist task metadata alongside the
+execution state. For example, allow stores to provide metadata to the orchestration/execution
+engine at creation time, and retrieve it when querying status. This would make the store truly
+stateless and restart-safe.

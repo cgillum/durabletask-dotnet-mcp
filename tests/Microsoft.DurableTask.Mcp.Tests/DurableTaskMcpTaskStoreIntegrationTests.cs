@@ -23,7 +23,7 @@ public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
     public async Task CreateTaskAsync_ReturnsWorkingStatus()
     {
         // Arrange
-        DurableTaskMcpOptions options = new() { QueryBackendForStatus = true };
+        DurableTaskMcpOptions options = new();
         using DurableTaskMcpTaskStore store = new(
             fixture.Client,
             Options.Create(options));
@@ -45,7 +45,7 @@ public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
     public async Task GetTaskAsync_ReturnsLiveStatus_AfterOrchestrationCompletes()
     {
         // Arrange
-        DurableTaskMcpOptions options = new() { QueryBackendForStatus = true };
+        DurableTaskMcpOptions options = new();
         using DurableTaskMcpTaskStore store = new(
             fixture.Client,
             Options.Create(options));
@@ -79,7 +79,7 @@ public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
     public async Task CancelTaskAsync_TerminatesOrchestration()
     {
         // Arrange
-        DurableTaskMcpOptions options = new() { QueryBackendForStatus = true };
+        DurableTaskMcpOptions options = new();
         using DurableTaskMcpTaskStore store = new(
             fixture.Client,
             Options.Create(options));
@@ -118,7 +118,7 @@ public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
     public async Task ListTasksAsync_ReturnsInstancesFromDts()
     {
         // Arrange
-        DurableTaskMcpOptions options = new() { QueryBackendForStatus = true };
+        DurableTaskMcpOptions options = new();
         using DurableTaskMcpTaskStore store = new(
             fixture.Client,
             Options.Create(options));

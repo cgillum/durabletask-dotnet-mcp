@@ -27,10 +27,4 @@ public class DurableTaskMcpOptions
     /// Number of tasks per page in list operations.
     /// </summary>
     public int PageSize { get; set; } = 100;
-
-    /// <summary>
-    /// Whether to query the Durable Task backend for real-time orchestration status
-    /// on <c>tasks/get</c> calls. When false, only locally-tracked status is returned.
-    /// </summary>
-    public bool QueryBackendForStatus { get; set; } = true;
 }

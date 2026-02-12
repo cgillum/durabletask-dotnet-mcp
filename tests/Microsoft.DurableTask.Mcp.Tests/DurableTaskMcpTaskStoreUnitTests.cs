@@ -108,6 +108,28 @@ public class DurableTaskMcpTaskStoreUnitTests
     }
 
     [Fact]
+    public async Task GetTaskAsync_ReturnsFromDts_WhenNoInMemoryEntry()
+    {
+        // Simulates server restart: orchestration exists in DTS but not in cache
+        MockDurableTaskClient mockClient = new();
+        mockClient.SetInstance("restarted-task", OrchestrationRuntimeStatus.Completed);
+        DurableTaskMcpOptions options = new()
+        {
+            DefaultTtl = TimeSpan.FromMinutes(30),
+            PollInterval = TimeSpan.FromSeconds(5),
+        };
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient, options);
+
+        McpTask? result = await store.GetTaskAsync("restarted-task");
+
+        Assert.NotNull(result);
+        Assert.Equal("restarted-task", result.TaskId);
+        Assert.Equal(McpTaskStatus.Completed, result.Status);
+        Assert.Equal(TimeSpan.FromMinutes(30), result.TimeToLive);
+        Assert.Equal(TimeSpan.FromSeconds(5), result.PollInterval);
+    }
+
+    [Fact]
     public async Task GetTaskAsync_ReturnsNull_WhenSessionMismatch()
     {
         using DurableTaskMcpTaskStore store = CreateStore();
@@ -141,7 +163,7 @@ public class DurableTaskMcpTaskStoreUnitTests
     {
         MockDurableTaskClient mockClient = new();
         mockClient.SetInstance("test-id", OrchestrationRuntimeStatus.Completed);
-        DurableTaskMcpOptions options = new() { QueryBackendForStatus = true };
+        DurableTaskMcpOptions options = new();
         using DurableTaskMcpTaskStore store = CreateStore(mockClient, options);
         (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
 
@@ -155,11 +177,10 @@ public class DurableTaskMcpTaskStoreUnitTests
     }
 
     [Fact]
-    public async Task GetTaskAsync_ReturnsCachedStatus_WhenBackendQueryDisabled()
+    public async Task GetTaskAsync_ReturnsDtsStatus_EvenWhenCachedStatusDiffers()
     {
         MockDurableTaskClient mockClient = new();
-        DurableTaskMcpOptions options = new() { QueryBackendForStatus = false };
-        using DurableTaskMcpTaskStore store = CreateStore(mockClient, options);
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient);
         (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
 
         McpTask created = await store.CreateTaskAsync(p, rid, req);
@@ -168,14 +189,14 @@ public class DurableTaskMcpTaskStoreUnitTests
         McpTask? result = await store.GetTaskAsync(created.TaskId);
 
         Assert.NotNull(result);
-        Assert.Equal(McpTaskStatus.Working, result.Status);
+        Assert.Equal(McpTaskStatus.Completed, result.Status);
     }
 
     [Fact]
     public async Task GetTaskAsync_FallsBackToCached_WhenBackendThrows()
     {
         MockDurableTaskClient mockClient = new() { GetInstanceShouldThrow = true };
-        DurableTaskMcpOptions options = new() { QueryBackendForStatus = true };
+        DurableTaskMcpOptions options = new();
         using DurableTaskMcpTaskStore store = CreateStore(mockClient, options);
         (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
 
@@ -208,7 +229,7 @@ public class DurableTaskMcpTaskStoreUnitTests
     public async Task StoreTaskResultAsync_ReturnsGracefully_WhenAlreadyTerminal()
     {
         MockDurableTaskClient mockClient = new();
-        DurableTaskMcpOptions options = new() { QueryBackendForStatus = true };
+        DurableTaskMcpOptions options = new();
         using DurableTaskMcpTaskStore store = CreateStore(mockClient, options);
         (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
 
@@ -366,6 +387,132 @@ public class DurableTaskMcpTaskStoreUnitTests
         McpTask task = await store.CreateTaskAsync(p, rid, req);
 
         Assert.Equal(TimeSpan.FromSeconds(5), task.PollInterval);
+    }
+
+    // ── GetTaskResultAsync — CallToolResult format ───────────────────
+
+    [Fact]
+    public async Task GetTaskResultAsync_WrapsStringOutput_AsCallToolResult()
+    {
+        MockDurableTaskClient mockClient = new();
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient);
+        (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
+
+        McpTask created = await store.CreateTaskAsync(p, rid, req);
+
+        // Simulate DTS orchestration that returns a string
+        mockClient.SetInstance(
+            created.TaskId,
+            OrchestrationRuntimeStatus.Completed,
+            output: "\"Successfully processed 3 items.\"");
+
+        JsonElement result = await store.GetTaskResultAsync(created.TaskId);
+
+        // Result must be a CallToolResult-shaped object, not a raw string
+        Assert.Equal(JsonValueKind.Object, result.ValueKind);
+        Assert.True(result.TryGetProperty("content", out JsonElement content));
+        Assert.Equal(JsonValueKind.Array, content.ValueKind);
+        Assert.Equal(1, content.GetArrayLength());
+
+        JsonElement item = content[0];
+        Assert.Equal("text", item.GetProperty("type").GetString());
+        Assert.Equal("Successfully processed 3 items.", item.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task GetTaskResultAsync_WrapsJsonObjectOutput_AsCallToolResult()
+    {
+        MockDurableTaskClient mockClient = new();
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient);
+        (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
+
+        McpTask created = await store.CreateTaskAsync(p, rid, req);
+
+        // Simulate DTS orchestration that returns a JSON object
+        mockClient.SetInstance(
+            created.TaskId,
+            OrchestrationRuntimeStatus.Completed,
+            output: """{"count":42,"status":"done"}""");
+
+        JsonElement result = await store.GetTaskResultAsync(created.TaskId);
+
+        // Should still be wrapped in CallToolResult with the raw JSON as text
+        Assert.Equal(JsonValueKind.Object, result.ValueKind);
+        Assert.True(result.TryGetProperty("content", out JsonElement content));
+
+        string text = content[0].GetProperty("text").GetString()!;
+        Assert.Contains("count", text);
+        Assert.Contains("42", text);
+    }
+
+    [Fact]
+    public async Task GetTaskResultAsync_FallsBackToStoredResult_WhenDtsFails()
+    {
+        MockDurableTaskClient mockClient = new();
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient);
+        (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
+
+        McpTask created = await store.CreateTaskAsync(p, rid, req);
+
+        // Store a result via the SDK path (already CallToolResult-shaped)
+        JsonElement storedResult = JsonDocument.Parse(
+            """{"content":[{"type":"text","text":"cached result"}]}""").RootElement.Clone();
+        await store.StoreTaskResultAsync(
+            created.TaskId, McpTaskStatus.Completed, storedResult);
+
+        // Mock client won't find the instance — falls back to stored result
+        JsonElement result = await store.GetTaskResultAsync(created.TaskId);
+
+        Assert.Equal(JsonValueKind.Object, result.ValueKind);
+        string text = result.GetProperty("content")[0].GetProperty("text").GetString()!;
+        Assert.Equal("cached result", text);
+    }
+
+    // ── ListTasksAsync — TTL and PollInterval enrichment ─────────────
+
+    [Fact]
+    public async Task ListTasksAsync_EnrichesTtlAndPollInterval_FromInMemoryEntry()
+    {
+        MockDurableTaskClient mockClient = new();
+        DurableTaskMcpOptions options = new()
+        {
+            DefaultTtl = TimeSpan.FromMinutes(30),
+            PollInterval = TimeSpan.FromSeconds(5),
+        };
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient, options);
+        (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
+
+        McpTask created = await store.CreateTaskAsync(p, rid, req);
+
+        // Add a matching DTS instance so ListTasksAsync finds it
+        mockClient.SetInstance(created.TaskId, OrchestrationRuntimeStatus.Running);
+
+        ListTasksResult result = await store.ListTasksAsync();
+
+        McpTask listed = Assert.Single(result.Tasks, t => t.TaskId == created.TaskId);
+        Assert.Equal(TimeSpan.FromMinutes(30), listed.TimeToLive);
+        Assert.Equal(TimeSpan.FromSeconds(5), listed.PollInterval);
+    }
+
+    [Fact]
+    public async Task ListTasksAsync_UsesDefaultTtl_WhenNoInMemoryEntry()
+    {
+        MockDurableTaskClient mockClient = new();
+        DurableTaskMcpOptions options = new()
+        {
+            DefaultTtl = TimeSpan.FromMinutes(45),
+            PollInterval = TimeSpan.FromSeconds(3),
+        };
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient, options);
+
+        // Add a DTS instance that has no corresponding in-memory entry
+        mockClient.SetInstance("orphan-instance", OrchestrationRuntimeStatus.Completed);
+
+        ListTasksResult result = await store.ListTasksAsync();
+
+        McpTask listed = Assert.Single(result.Tasks, t => t.TaskId == "orphan-instance");
+        Assert.Equal(TimeSpan.FromMinutes(45), listed.TimeToLive);
+        Assert.Equal(TimeSpan.FromSeconds(3), listed.PollInterval);
     }
 
     // ── Mock DurableTaskClient ───────────────────────────────────────
