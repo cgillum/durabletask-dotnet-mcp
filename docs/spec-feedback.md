@@ -249,10 +249,11 @@ without TTL or PollInterval metadata. The `CreateTaskAsync` call that originally
 happened in a previous server lifetime. This creates inconsistency: tasks are visible but lack
 metadata that clients may depend on.
 
-**Current workaround:** Use configured defaults (`DefaultTtl`, `PollInterval` from options) as
-fallback values for tasks without in-memory metadata.
+**Our solution:** We store all MCP metadata (TTL, PollInterval, SessionId, tool arguments) in the
+DTS orchestration input as `McpOrchestrationInput`. The task store reads this metadata back from
+the orchestration's `SerializedInput` on every `GetTaskAsync`/`ListTasksAsync` call, making the
+store truly stateless and restart-safe.
 
-**Suggestion:** Consider adding a mechanism for stores to persist task metadata alongside the
-execution state. For example, allow stores to provide metadata to the orchestration/execution
-engine at creation time, and retrieve it when querying status. This would make the store truly
-stateless and restart-safe.
+**Suggestion:** Consider adding guidance for `IMcpTaskStore` implementers that task metadata should
+be durably persisted alongside the execution state, not cached in-memory. The interface could
+document this expectation or provide a built-in mechanism for metadata persistence.

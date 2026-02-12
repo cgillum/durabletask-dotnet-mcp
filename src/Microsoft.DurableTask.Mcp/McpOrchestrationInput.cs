@@ -13,6 +13,11 @@ namespace Microsoft.DurableTask.Mcp;
 /// </summary>
 public sealed class McpOrchestrationInput
 {
+    static readonly JsonSerializerOptions caseInsensitiveOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
     /// <summary>
     /// The tool arguments as a raw JSON string. Orchestrations can deserialize
     /// this to a typed object via <see cref="GetArguments{T}"/>.
@@ -50,7 +55,7 @@ public sealed class McpOrchestrationInput
             return default;
         }
 
-        return JsonSerializer.Deserialize<T>(this.ArgumentsJson);
+        return JsonSerializer.Deserialize<T>(this.ArgumentsJson, caseInsensitiveOptions);
     }
 
     /// <summary>

@@ -530,6 +530,49 @@ public class DurableTaskMcpTaskStoreUnitTests
         Assert.Equal(TimeSpan.FromSeconds(3), listed.PollInterval);
     }
 
+    // ── McpOrchestrationInput ──────────────────────────────────────
+
+    [Fact]
+    public void GetArguments_DeserializesCamelCaseProperties()
+    {
+        // The MCP Inspector sends camelCase JSON (e.g., "itemCount") while
+        // C# records use PascalCase (e.g., "ItemCount"). GetArguments<T>()
+        // must handle both cases.
+        McpOrchestrationInput input = new()
+        {
+            ArgumentsJson = """{"itemCount":5,"delayPerItemSeconds":2}""",
+        };
+
+        var args = input.GetArguments<TestDataInput>();
+        Assert.NotNull(args);
+        Assert.Equal(5, args!.ItemCount);
+        Assert.Equal(2, args.DelayPerItemSeconds);
+    }
+
+    [Fact]
+    public void GetArguments_DeserializesPascalCaseProperties()
+    {
+        McpOrchestrationInput input = new()
+        {
+            ArgumentsJson = """{"ItemCount":3,"DelayPerItemSeconds":1}""",
+        };
+
+        var args = input.GetArguments<TestDataInput>();
+        Assert.NotNull(args);
+        Assert.Equal(3, args!.ItemCount);
+        Assert.Equal(1, args.DelayPerItemSeconds);
+    }
+
+    [Fact]
+    public void GetArguments_ReturnsDefaultForNullJson()
+    {
+        McpOrchestrationInput input = new() { ArgumentsJson = null };
+        var args = input.GetArguments<TestDataInput>();
+        Assert.Null(args);
+    }
+
+    record TestDataInput(int ItemCount, int DelayPerItemSeconds);
+
     // ── Mock DurableTaskClient ───────────────────────────────────────
 
     /// <summary>

@@ -34,16 +34,21 @@ backend with built-in reliability, observability, and scalability.
 
 1. **Implement `IMcpTaskStore`** using the Durable Task SDK, mapping MCP task lifecycle to
    orchestration instances.
-2. **Support two developer patterns** for implementing task-backed tools:
+2. **DTS is the source of truth for all task state.** Task metadata (TTL, poll interval, session
+   ID, and tool arguments) is stored in the DTS orchestration input. The task store queries DTS
+   directly for status, results, and input—never relying on in-memory caches for durable state.
+   This ensures that **all tasks automatically resume after an MCP server restart** without
+   losing state.
+3. **Support two developer patterns** for implementing task-backed tools:
    - **Simple (Activity-based):** A tool's work is a single function. The library wraps it in an
      auto-generated orchestration.
    - **Advanced (Orchestration-based):** A tool's work is a full durable orchestration with multiple
      steps, retries, fan-out/fan-in, etc.
-3. **Demonstrate DTS value proposition:** Reliability, observability (DTS Dashboard), and managed
+4. **Demonstrate DTS value proposition:** Reliability, observability (DTS Dashboard), and managed
    infrastructure.
-4. **Create a reusable library** (`Microsoft.DurableTask.Mcp`) that any MCP server developer can
+5. **Create a reusable library** (`Microsoft.DurableTask.Mcp`) that any MCP server developer can
    reference.
-5. **Provide sample applications** demonstrating both Streamable HTTP and stdio transports.
+6. **Provide sample applications** demonstrating both Streamable HTTP and stdio transports.
 
 ### Secondary Goals
 
@@ -68,6 +73,26 @@ backend with built-in reliability, observability, and scalability.
 A developer wants to expose a tool called `process_data` that performs CPU-intensive or I/O-heavy
 work. The tool runs for 30+ seconds and should not block the MCP request/response cycle.
 
+The task store automatically schedules the orchestration when the tool is invoked as a task, using
+the `MapToolToOrchestration()` mapping configured at startup. The tool handler simply waits for the
+orchestration to complete.
+
+**Developer experience — startup registration:**
+
+```csharp
+builder.Services.AddMcpServer(options =>
+{
+    options.ScopeRequests = false; // Required for task-backed tools
+})
+.AddDurableTaskMcpTaskStore(taskOptions =>
+{
+    taskOptions.MapToolToOrchestration("process_data",
+        nameof(ProcessDataOrchestrator));
+})
+.WithHttpTransport()
+.WithToolsFromAssembly();
+```
+
 **Developer experience — tool handler:**
 
 ```csharp
@@ -79,27 +104,23 @@ public class ProcessDataTool(DurableTaskClient client)
         int itemCount = 10,
         CancellationToken cancellationToken = default)
     {
+        // The store already scheduled the orchestration
+        // in CreateTaskAsync. Just wait for it.
         string instanceId = McpTaskContext.CurrentTaskId
             ?? Guid.NewGuid().ToString();
 
-        await client.ScheduleNewOrchestrationInstanceAsync(
-            nameof(ProcessDataOrchestrator),
-            new ProcessDataInput(itemCount),
-            new StartOrchestrationOptions(instanceId),
-            cancellationToken);
-
         try
         {
-            var result = await client.WaitForInstanceCompletionAsync(
-                instanceId,
-                getInputsAndOutputs: true,
-                cancellation: cancellationToken);
+            var result =
+                await client.WaitForInstanceCompletionAsync(
+                    instanceId,
+                    getInputsAndOutputs: true,
+                    cancellation: cancellationToken);
             return result.ReadOutputAs<string>()
                 ?? "Processing completed.";
         }
         catch (OperationCanceledException)
         {
-            // TTL expired — clean up the orchestration in DTS
             await client.TerminateInstanceAsync(instanceId,
                 "Cancelled (TTL expired or client request)");
             throw;
@@ -110,15 +131,20 @@ public class ProcessDataTool(DurableTaskClient client)
 
 **Developer experience — orchestration + activity:**
 
+Orchestrations receive `McpOrchestrationInput` (which wraps the tool arguments plus MCP metadata
+like TTL, poll interval, and session ID) and use `GetArguments<T>()` to deserialize the typed input.
+
 ```csharp
 [DurableTask(nameof(ProcessDataOrchestrator))]
 public class ProcessDataOrchestrator
-    : TaskOrchestrator<ProcessDataInput, string>
+    : TaskOrchestrator<McpOrchestrationInput, string>
 {
     public override async Task<string> RunAsync(
         TaskOrchestrationContext context,
-        ProcessDataInput input)
+        McpOrchestrationInput mcpInput)
     {
+        var input = mcpInput.GetArguments<ProcessDataInput>()
+            ?? new ProcessDataInput(10);
         context.SetMcpStatus(
             $"Processing {input.ItemCount} items...");
         return await context.CallActivityAsync<string>(
@@ -151,27 +177,23 @@ validation, processing, and notification.
 public class RunPipelineTool(DurableTaskClient client)
 {
     [McpServerTool(Name = "run_pipeline")]
-    [Description("Run a multi-step data processing pipeline.")]
+    [Description("Run a multi-step data pipeline.")]
     public async Task<string> RunPipelineAsync(
         string dataDescription,
         int itemCount = 5,
         CancellationToken cancellationToken = default)
     {
+        // Store already scheduled the orchestration
         string instanceId = McpTaskContext.CurrentTaskId
             ?? Guid.NewGuid().ToString();
 
-        await client.ScheduleNewOrchestrationInstanceAsync(
-            nameof(RunPipelineOrchestrator),
-            new PipelineInput(dataDescription, itemCount),
-            new StartOrchestrationOptions(instanceId),
-            cancellationToken);
-
         try
         {
-            var result = await client.WaitForInstanceCompletionAsync(
-                instanceId,
-                getInputsAndOutputs: true,
-                cancellation: cancellationToken);
+            var result =
+                await client.WaitForInstanceCompletionAsync(
+                    instanceId,
+                    getInputsAndOutputs: true,
+                    cancellation: cancellationToken);
             return result.ReadOutputAs<string>()
                 ?? "Pipeline completed.";
         }
@@ -190,12 +212,15 @@ public class RunPipelineTool(DurableTaskClient client)
 ```csharp
 [DurableTask(nameof(RunPipelineOrchestrator))]
 public class RunPipelineOrchestrator
-    : TaskOrchestrator<PipelineInput, string>
+    : TaskOrchestrator<McpOrchestrationInput, string>
 {
     public override async Task<string> RunAsync(
         TaskOrchestrationContext context,
-        PipelineInput input)
+        McpOrchestrationInput mcpInput)
     {
+        var input = mcpInput.GetArguments<PipelineInput>()
+            ?? new PipelineInput("unknown", 5, null);
+
         context.SetMcpStatus("Step 1/3: Validating",
             progress: 0.0);
         await context.CallActivityAsync(
@@ -211,7 +236,8 @@ public class RunPipelineOrchestrator
         await context.CallActivityAsync(
             "SendNotification", count);
 
-        return $"Pipeline completed: processed {count} items.";
+        return $"Pipeline completed: processed {count}"
+            + " items.";
     }
 }
 ```
@@ -233,27 +259,34 @@ the orchestration.
 
 ```csharp
 [McpServerTool(Name = "approval_workflow"), DurableTask]
-public class ApprovalOrchestrator : TaskOrchestrator<ApprovalInput, string>
+public class ApprovalOrchestrator
+    : TaskOrchestrator<McpOrchestrationInput, string>
 {
     public override async Task<string> RunAsync(
         TaskOrchestrationContext context,
-        ApprovalInput input)
+        McpOrchestrationInput mcpInput)
     {
-        // Do pre-approval work (e.g., validation)
-        await context.CallActivityAsync("ValidateRequest", input);
+        var input = mcpInput.GetArguments<ApprovalInput>()
+            ?? new ApprovalInput("unknown", 0);
+
+        // Do pre-approval work
+        await context.CallActivityAsync(
+            "ValidateRequest", input);
 
         // Suspend and signal the MCP client for human input.
         // Status automatically transitions:
         //   input_required → (client provides input) → working
         var decision = await context
             .WaitForMcpInputAsync<ApprovalDecision>(
-                $"Approve or reject: '{input.Description}' for ${input.Amount}");
+                $"Approve or reject: '{input.Description}'"
+                + $" for ${input.Amount}");
 
         // Resume after input is received
         context.SetMcpStatus("Processing decision.");
         if (decision.Approved)
         {
-            await context.CallActivityAsync("FulfillRequest", input);
+            await context.CallActivityAsync(
+                "FulfillRequest", input);
             return "Request approved and fulfilled.";
         }
 
@@ -379,7 +412,8 @@ orchestration survives server restarts and can wait for hours or days.
 ## 8. Success Criteria
 
 1. A client can invoke an MCP tool, receive a task ID, poll for status, and retrieve results.
-2. Tasks survive server restarts (when using DTS, not in-memory store).
+2. Tasks survive server restarts — all state is stored durably in DTS orchestration input. An MCP
+   server restart does not lose task state, status, or results.
 3. Task cancellation terminates the underlying orchestration.
 4. The DTS Dashboard shows orchestration instances corresponding to MCP tasks.
 5. Human-in-the-loop scenario works end-to-end with `input_required` status.
