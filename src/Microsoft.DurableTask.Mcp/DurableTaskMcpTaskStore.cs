@@ -19,19 +19,15 @@ namespace Microsoft.DurableTask.Mcp;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This store uses the <see cref="DurableTaskClient"/> as the durable source of truth for
-/// orchestration state. An in-memory cache tracks per-task metadata (TTL, session ID, request
-/// info) that is not stored in DTS, but all core operations (status, results, listing) fall
-/// back to DTS when the cache is empty (e.g., after a server restart).
+/// This store uses the <see cref="DurableTaskClient"/> as the durable source of truth.
+/// When a task-augmented <c>tools/call</c> request arrives, the store schedules the
+/// mapped orchestration (configured via <see cref="DurableTaskMcpOptions.MapToolToOrchestration"/>)
+/// with an <see cref="McpOrchestrationInput"/> containing the tool arguments and MCP metadata
+/// (TTL, PollInterval, SessionId). This ensures all task state survives server restarts.
 /// </para>
 /// <para>
 /// The MCP task ID is used as the orchestration instance ID, providing a direct 1:1 mapping.
-/// Tool handlers are responsible for scheduling orchestrations using the task ID obtained from
-/// <see cref="McpTaskContext.CurrentTaskId"/>.
 /// </para>
-/// </remarks>
-/// <remarks>
-/// Initializes a new instance of the <see cref="DurableTaskMcpTaskStore"/> class.
 /// </remarks>
 /// <param name="client">The Durable Task client used to manage orchestration instances.</param>
 /// <param name="options">Configuration options for the task store.</param>
@@ -42,13 +38,15 @@ public sealed class DurableTaskMcpTaskStore(
     IOptions<DurableTaskMcpOptions>? options = null,
     ILogger<DurableTaskMcpTaskStore>? logger = null) : IMcpTaskStore, IDisposable
 {
+    // In-memory cache for request metadata not stored in DTS (RequestId, Request, StoredResult).
+    // These are only needed for the MCP SDK's internal bookkeeping during the current session.
     readonly ConcurrentDictionary<string, TaskEntry> tasks = new();
     readonly DurableTaskClient durableClient = client ?? throw new ArgumentNullException(nameof(client));
     readonly DurableTaskMcpOptions mcpOptions = options?.Value ?? new DurableTaskMcpOptions();
     readonly ILogger log = logger ?? NullLogger<DurableTaskMcpTaskStore>.Instance;
 
     /// <inheritdoc/>
-    public Task<McpTask> CreateTaskAsync(
+    public async Task<McpTask> CreateTaskAsync(
         McpTaskMetadata taskParams,
         RequestId requestId,
         JsonRpcRequest request,
@@ -65,7 +63,47 @@ public sealed class DurableTaskMcpTaskStore(
             ttl = this.mcpOptions.MaxTtl.Value;
         }
 
+        // Extract tool name from the request to find the mapped orchestration
+        string? toolName = request.Params?["name"]?.GetValue<string>();
+
+        if (toolName is not null && this.mcpOptions.TryGetOrchestration(toolName, out string? orchestrationName))
+        {
+            // Extract tool arguments
+            string? argumentsJson = request.Params?["arguments"]?.ToJsonString();
+
+            // Build the orchestration input with MCP metadata
+            McpOrchestrationInput orchestrationInput = new()
+            {
+                ArgumentsJson = argumentsJson,
+                TimeToLiveMs = ttl.HasValue ? (long)ttl.Value.TotalMilliseconds : null,
+                PollIntervalMs = (long)this.mcpOptions.PollInterval.TotalMilliseconds,
+                SessionId = sessionId,
+            };
+
+            await this.durableClient.ScheduleNewOrchestrationInstanceAsync(
+                orchestrationName!,
+                orchestrationInput,
+                new StartOrchestrationOptions(taskId),
+                cancellationToken);
+
+            Log.TaskCreated(this.log, taskId, sessionId ?? "(none)", ttl?.ToString() ?? "none");
+        }
+        else
+        {
+            Log.TaskCreated(this.log, taskId, sessionId ?? "(none)", ttl?.ToString() ?? "none");
+        }
+
+        // Cache minimal metadata for the MCP SDK's internal needs
         TaskEntry entry = new()
+        {
+            TaskId = taskId,
+            RequestId = requestId,
+            Request = request,
+        };
+
+        this.tasks.TryAdd(taskId, entry);
+
+        return new McpTask
         {
             TaskId = taskId,
             Status = McpTaskStatus.Working,
@@ -73,22 +111,7 @@ public sealed class DurableTaskMcpTaskStore(
             LastUpdatedAt = now,
             TimeToLive = ttl,
             PollInterval = this.mcpOptions.PollInterval,
-            RequestId = requestId,
-            Request = request,
-            SessionId = sessionId,
         };
-
-        if (!this.tasks.TryAdd(taskId, entry))
-        {
-            throw new InvalidOperationException($"Task ID collision: {taskId}");
-        }
-
-        Log.TaskCreated(
-            this.log,
-            taskId,
-            sessionId ?? "(none)",
-            ttl?.ToString() ?? "none");
-        return Task.FromResult(entry.ToMcpTask());
     }
 
     /// <inheritdoc/>
@@ -97,15 +120,6 @@ public sealed class DurableTaskMcpTaskStore(
         string? sessionId = null,
         CancellationToken cancellationToken = default)
     {
-        this.tasks.TryGetValue(taskId, out TaskEntry? entry);
-
-        // Session filtering (only possible when we have the in-memory entry)
-        if (sessionId is not null && entry is not null && entry.SessionId != sessionId)
-        {
-            return null;
-        }
-
-        // Query DTS for live status
         try
         {
             OrchestrationMetadata? metadata = await this.durableClient.GetInstanceAsync(
@@ -115,10 +129,16 @@ public sealed class DurableTaskMcpTaskStore(
 
             if (metadata is not null)
             {
+                McpOrchestrationInput? input = TryDeserializeInput(metadata.SerializedInput);
+
+                // Session filtering using the session ID stored in the orchestration input
+                if (sessionId is not null && input?.SessionId is not null && input.SessionId != sessionId)
+                {
+                    return null;
+                }
+
                 (McpTaskStatus mappedStatus, string? message) =
-                    StatusMapping.ToMcpStatus(
-                        metadata.RuntimeStatus,
-                        metadata.SerializedCustomStatus);
+                    StatusMapping.ToMcpStatus(metadata.RuntimeStatus, metadata.SerializedCustomStatus);
 
                 Log.BackendStatusMapped(
                     this.log,
@@ -127,34 +147,12 @@ public sealed class DurableTaskMcpTaskStore(
                     mappedStatus,
                     metadata.SerializedCustomStatus ?? "(null)");
 
-                if (entry is not null)
-                {
-                    // Update local cache with live status
-                    TaskEntry updated = new(entry)
-                    {
-                        Status = mappedStatus,
-                        StatusMessage = message,
-                        LastUpdatedAt = metadata.LastUpdatedAt,
-                    };
-
-                    this.tasks.TryUpdate(taskId, updated, entry);
-                    return updated.ToMcpTask();
-                }
-
-                // No in-memory entry (e.g., after server restart) — build from DTS + defaults
-                return this.BuildMcpTaskFromMetadata(metadata, mappedStatus, message);
+                return this.BuildMcpTask(metadata, input, mappedStatus, message);
             }
         }
         catch (Exception ex)
         {
-            Log.BackendStatusQueryFailed(this.log, ex, taskId, entry?.Status ?? McpTaskStatus.Working);
-        }
-
-        // If DTS query failed or returned null, use cached entry if available
-        if (entry is not null)
-        {
-            Log.NoOrchestrationInstanceFound(this.log, taskId, entry.Status);
-            return entry.ToMcpTask();
+            Log.BackendStatusQueryFailed(this.log, ex, taskId, McpTaskStatus.Working);
         }
 
         return null;
@@ -175,40 +173,22 @@ public sealed class DurableTaskMcpTaskStore(
                 nameof(status));
         }
 
-        while (true)
+        // Cache the result for the MCP SDK's GetTaskResultAsync fallback
+        if (this.tasks.TryGetValue(taskId, out TaskEntry? entry))
         {
-            if (!this.tasks.TryGetValue(taskId, out TaskEntry? entry))
-            {
-                throw new InvalidOperationException($"Task not found: {taskId}");
-            }
-
-            if (sessionId is not null && entry.SessionId != sessionId)
-            {
-                throw new InvalidOperationException($"Task not found: {taskId}");
-            }
-
-            if (StatusMapping.IsTerminal(entry.Status))
-            {
-                // The task was already moved to a terminal state (e.g., by GetTaskAsync polling
-                // the backend). This is expected in DTS-backed scenarios where the backend status
-                // can be observed before StoreTaskResultAsync is called.
-                Log.TaskResultStored(this.log, taskId, entry.Status);
-                return Task.FromResult(entry.ToMcpTask());
-            }
-
-            TaskEntry updated = new(entry)
-            {
-                Status = status,
-                LastUpdatedAt = DateTimeOffset.UtcNow,
-                StoredResult = result,
-            };
-
-            if (this.tasks.TryUpdate(taskId, updated, entry))
-            {
-                Log.TaskResultStored(this.log, taskId, status);
-                return Task.FromResult(updated.ToMcpTask());
-            }
+            TaskEntry updated = new(entry) { StoredResult = result };
+            this.tasks.TryUpdate(taskId, updated, entry);
         }
+
+        Log.TaskResultStored(this.log, taskId, status);
+
+        return Task.FromResult(new McpTask
+        {
+            TaskId = taskId,
+            Status = status,
+            CreatedAt = DateTimeOffset.UtcNow,
+            LastUpdatedAt = DateTimeOffset.UtcNow,
+        });
     }
 
     /// <inheritdoc/>
@@ -217,14 +197,7 @@ public sealed class DurableTaskMcpTaskStore(
         string? sessionId = null,
         CancellationToken cancellationToken = default)
     {
-        this.tasks.TryGetValue(taskId, out TaskEntry? entry);
-
-        if (sessionId is not null && entry is not null && entry.SessionId != sessionId)
-        {
-            throw new InvalidOperationException($"Task not found: {taskId}");
-        }
-
-        // Read result from DTS — this is the durable source of truth and survives restarts.
+        // Read result from DTS — the durable source of truth.
         try
         {
             Log.RetrievingResultFromDts(this.log, taskId);
@@ -254,7 +227,7 @@ public sealed class DurableTaskMcpTaskStore(
         }
 
         // Fallback to the in-memory cached result stored by StoreTaskResultAsync
-        if (entry?.StoredResult is { } storedResult)
+        if (this.tasks.TryGetValue(taskId, out TaskEntry? entry) && entry.StoredResult is { } storedResult)
         {
             return storedResult;
         }
@@ -270,30 +243,17 @@ public sealed class DurableTaskMcpTaskStore(
         string? sessionId = null,
         CancellationToken cancellationToken = default)
     {
-        while (true)
+        // The MCP SDK calls this during elicitation flows. For DTS-backed stores,
+        // the orchestration manages its own status via SetMcpStatus/WaitForMcpInputAsync.
+        // We return a synthetic McpTask since the real status comes from DTS.
+        return Task.FromResult(new McpTask
         {
-            if (!this.tasks.TryGetValue(taskId, out TaskEntry? entry))
-            {
-                throw new InvalidOperationException($"Task not found: {taskId}");
-            }
-
-            if (sessionId is not null && entry.SessionId != sessionId)
-            {
-                throw new InvalidOperationException($"Task not found: {taskId}");
-            }
-
-            TaskEntry updated = new(entry)
-            {
-                Status = status,
-                StatusMessage = statusMessage,
-                LastUpdatedAt = DateTimeOffset.UtcNow,
-            };
-
-            if (this.tasks.TryUpdate(taskId, updated, entry))
-            {
-                return Task.FromResult(updated.ToMcpTask());
-            }
-        }
+            TaskId = taskId,
+            Status = status,
+            StatusMessage = statusMessage,
+            CreatedAt = DateTimeOffset.UtcNow,
+            LastUpdatedAt = DateTimeOffset.UtcNow,
+        });
     }
 
     /// <inheritdoc/>
@@ -302,7 +262,6 @@ public sealed class DurableTaskMcpTaskStore(
         string? sessionId = null,
         CancellationToken cancellationToken = default)
     {
-        // Query DTS as the source of truth. Enrich with cached metadata when available.
         List<McpTask> taskList = [];
         string? nextCursor = null;
 
@@ -312,6 +271,7 @@ public sealed class DurableTaskMcpTaskStore(
             {
                 PageSize = this.mcpOptions.PageSize,
                 ContinuationToken = cursor,
+                FetchInputsAndOutputs = true,
             };
 
             AsyncPageable<OrchestrationMetadata> results =
@@ -322,12 +282,11 @@ public sealed class DurableTaskMcpTaskStore(
             {
                 foreach (OrchestrationMetadata metadata in page.Values)
                 {
-                    this.tasks.TryGetValue(metadata.InstanceId, out TaskEntry? entry);
+                    McpOrchestrationInput? input = TryDeserializeInput(metadata.SerializedInput);
 
-                    // Filter by session if required (only when in-memory entry exists)
-                    if (sessionId is not null
-                        && entry is not null
-                        && entry.SessionId != sessionId)
+                    // Filter by session using the session ID stored in the orchestration input
+                    if (sessionId is not null && input?.SessionId is not null
+                        && input.SessionId != sessionId)
                     {
                         continue;
                     }
@@ -335,16 +294,7 @@ public sealed class DurableTaskMcpTaskStore(
                     (McpTaskStatus mappedStatus, string? message) =
                         StatusMapping.ToMcpStatus(metadata.RuntimeStatus, metadata.SerializedCustomStatus);
 
-                    taskList.Add(new McpTask
-                    {
-                        TaskId = metadata.InstanceId,
-                        Status = mappedStatus,
-                        StatusMessage = message,
-                        CreatedAt = metadata.CreatedAt,
-                        LastUpdatedAt = metadata.LastUpdatedAt,
-                        TimeToLive = entry?.TimeToLive ?? this.mcpOptions.DefaultTtl,
-                        PollInterval = entry?.PollInterval ?? this.mcpOptions.PollInterval,
-                    });
+                    taskList.Add(this.BuildMcpTask(metadata, input, mappedStatus, message));
                 }
 
                 nextCursor = page.ContinuationToken;
@@ -354,26 +304,7 @@ public sealed class DurableTaskMcpTaskStore(
         catch (Exception ex)
         {
             Log.ListTasksQueryFailed(
-                this.log,
-                ex,
-                cursor ?? "(none)",
-                sessionId ?? "(none)",
-                this.tasks.Count);
-
-            // Fallback to in-memory list
-            IEnumerable<TaskEntry> fallback = this.tasks.Values
-                .Where(e => sessionId is null || e.SessionId == sessionId);
-
-            if (cursor is not null)
-            {
-                fallback = fallback.Where(e => string.CompareOrdinal(e.TaskId, cursor) > 0);
-            }
-
-            taskList = fallback
-                .OrderBy(e => e.TaskId, StringComparer.Ordinal)
-                .Take(this.mcpOptions.PageSize)
-                .Select(e => e.ToMcpTask())
-                .ToList();
+                this.log, ex, cursor ?? "(none)", sessionId ?? "(none)", this.tasks.Count);
         }
 
         return new ListTasksResult
@@ -389,24 +320,10 @@ public sealed class DurableTaskMcpTaskStore(
         string? sessionId = null,
         CancellationToken cancellationToken = default)
     {
-        this.tasks.TryGetValue(taskId, out TaskEntry? entry);
-
-        if (sessionId is not null && entry is not null && entry.SessionId != sessionId)
-        {
-            throw new InvalidOperationException($"Task not found: {taskId}");
-        }
-
-        // If we have a cached entry and it's already terminal, return unchanged
-        if (entry is not null && StatusMapping.IsTerminal(entry.Status))
-        {
-            Log.CancelSkippedAlreadyTerminal(this.log, taskId, entry.Status);
-            return entry.ToMcpTask();
-        }
-
-        // Terminate the underlying orchestration in DTS
         try
         {
-            await this.durableClient.TerminateInstanceAsync(taskId, "Cancelled via MCP tasks/cancel", cancellationToken);
+            await this.durableClient.TerminateInstanceAsync(
+                taskId, "Cancelled via MCP tasks/cancel", cancellationToken);
             Log.OrchestrationTerminated(this.log, taskId);
         }
         catch (Exception ex)
@@ -414,56 +331,41 @@ public sealed class DurableTaskMcpTaskStore(
             Log.OrchestrationTerminateFailed(this.log, ex, taskId);
         }
 
-        if (entry is not null)
-        {
-            while (true)
-            {
-                TaskEntry updated = new(entry)
-                {
-                    Status = McpTaskStatus.Cancelled,
-                    StatusMessage = "Cancelled by client request.",
-                    LastUpdatedAt = DateTimeOffset.UtcNow,
-                };
-
-                if (this.tasks.TryUpdate(taskId, updated, entry))
-                {
-                    return updated.ToMcpTask();
-                }
-
-                // Re-read for retry
-                if (!this.tasks.TryGetValue(taskId, out entry))
-                {
-                    break;
-                }
-            }
-        }
-
-        // No in-memory entry — query DTS for current state
+        // Query DTS for the current state after termination
         OrchestrationMetadata? metadata = await this.durableClient.GetInstanceAsync(
-            taskId, cancellation: cancellationToken);
+            taskId, getInputsAndOutputs: true, cancellation: cancellationToken);
 
         if (metadata is not null)
         {
+            McpOrchestrationInput? input = TryDeserializeInput(metadata.SerializedInput);
             (McpTaskStatus mappedStatus, string? message) =
                 StatusMapping.ToMcpStatus(metadata.RuntimeStatus, metadata.SerializedCustomStatus);
-            return this.BuildMcpTaskFromMetadata(metadata, mappedStatus, message);
+            return this.BuildMcpTask(metadata, input, mappedStatus, message);
         }
 
-        throw new InvalidOperationException($"Task not found: {taskId}");
+        return new McpTask
+        {
+            TaskId = taskId,
+            Status = McpTaskStatus.Cancelled,
+            StatusMessage = "Cancelled by client request.",
+            CreatedAt = DateTimeOffset.UtcNow,
+            LastUpdatedAt = DateTimeOffset.UtcNow,
+        };
     }
 
     /// <inheritdoc/>
     public void Dispose()
     {
-        // No background resources to clean up in prototype
     }
 
     /// <summary>
-    /// Builds an <see cref="McpTask"/> from DTS metadata when no in-memory entry exists.
-    /// Uses configured defaults for TTL and PollInterval.
+    /// Builds an <see cref="McpTask"/> from DTS metadata and the orchestration input.
+    /// TTL and PollInterval are read from the orchestration input when available,
+    /// falling back to configured defaults.
     /// </summary>
-    McpTask BuildMcpTaskFromMetadata(
+    McpTask BuildMcpTask(
         OrchestrationMetadata metadata,
+        McpOrchestrationInput? input,
         McpTaskStatus status,
         string? statusMessage) => new()
         {
@@ -472,20 +374,16 @@ public sealed class DurableTaskMcpTaskStore(
             StatusMessage = statusMessage,
             CreatedAt = metadata.CreatedAt,
             LastUpdatedAt = metadata.LastUpdatedAt,
-            TimeToLive = this.mcpOptions.DefaultTtl,
-            PollInterval = this.mcpOptions.PollInterval,
+            TimeToLive = input?.TimeToLive ?? this.mcpOptions.DefaultTtl,
+            PollInterval = input?.PollInterval ?? this.mcpOptions.PollInterval,
         };
 
     /// <summary>
     /// Wraps a raw orchestration output string in a CallToolResult-shaped JSON object.
-    /// The MCP SDK expects <c>tasks/result</c> to return a <c>CallToolResult</c> with a
-    /// <c>content</c> array, not a raw value.
     /// </summary>
     static JsonElement WrapOutputAsCallToolResult(string serializedOutput)
     {
         string textContent = serializedOutput;
-
-        // If the output is a JSON string literal, unwrap the quotes for display
         if (serializedOutput.StartsWith('"') && serializedOutput.EndsWith('"'))
         {
             textContent = JsonSerializer.Deserialize<string>(serializedOutput) ?? serializedOutput;
@@ -499,50 +397,43 @@ public sealed class DurableTaskMcpTaskStore(
         return doc.RootElement.Clone();
     }
 
+    static McpOrchestrationInput? TryDeserializeInput(string? serializedInput)
+    {
+        if (string.IsNullOrEmpty(serializedInput))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<McpOrchestrationInput>(serializedInput);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
-    /// Internal task entry tracking MCP task metadata alongside orchestration state.
+    /// Minimal in-memory entry for MCP SDK bookkeeping. Only tracks data that
+    /// the SDK needs during the current session and cannot be stored in DTS.
     /// </summary>
     sealed class TaskEntry
     {
         public required string TaskId { get; init; }
-        public required McpTaskStatus Status { get; init; }
-        public string? StatusMessage { get; init; }
-        public required DateTimeOffset CreatedAt { get; init; }
-        public required DateTimeOffset LastUpdatedAt { get; init; }
-        public TimeSpan? TimeToLive { get; init; }
-        public TimeSpan? PollInterval { get; init; }
         public required RequestId RequestId { get; init; }
         public required JsonRpcRequest Request { get; init; }
-        public required string? SessionId { get; init; }
         public JsonElement? StoredResult { get; init; }
 
         [SetsRequiredMembers]
         public TaskEntry(TaskEntry source)
         {
             this.TaskId = source.TaskId;
-            this.Status = source.Status;
-            this.StatusMessage = source.StatusMessage;
-            this.CreatedAt = source.CreatedAt;
-            this.LastUpdatedAt = source.LastUpdatedAt;
-            this.TimeToLive = source.TimeToLive;
-            this.PollInterval = source.PollInterval;
             this.RequestId = source.RequestId;
             this.Request = source.Request;
-            this.SessionId = source.SessionId;
             this.StoredResult = source.StoredResult;
         }
 
         public TaskEntry() { }
-
-        public McpTask ToMcpTask() => new()
-        {
-            TaskId = this.TaskId,
-            Status = this.Status,
-            StatusMessage = this.StatusMessage,
-            CreatedAt = this.CreatedAt,
-            LastUpdatedAt = this.LastUpdatedAt,
-            TimeToLive = this.TimeToLive,
-            PollInterval = this.PollInterval,
-        };
     }
 }

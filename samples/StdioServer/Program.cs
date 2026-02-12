@@ -47,7 +47,10 @@ builder.Services.AddMcpServer(options =>
     // (long-running) tool execution, where the tool runs in a background task.
     options.ScopeRequests = false;
 })
-.AddDurableTaskMcpTaskStore()
+.AddDurableTaskMcpTaskStore(taskOptions =>
+{
+    taskOptions.MapToolToOrchestration("process_data", nameof(SimpleProcessDataOrchestrator));
+})
 .WithStdioServerTransport()
 .WithToolsFromAssembly();
 

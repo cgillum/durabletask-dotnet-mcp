@@ -11,10 +11,8 @@ namespace StreamableHttpServer.Tools;
 
 /// <summary>
 /// A multi-step pipeline tool backed by a full Durable Task orchestration.
-/// Demonstrates the advanced pattern: the orchestration coordinates multiple
-/// activities (validation → processing → notification) in sequence and
-/// uses <see cref="McpOrchestrationExtensions.SetMcpStatus"/> to report
-/// progress to MCP clients.
+/// The orchestration is scheduled by <see cref="DurableTaskMcpTaskStore"/> when the
+/// tool is invoked as a task. The tool handler waits for the orchestration to complete.
 /// </summary>
 [McpServerToolType]
 public class RunPipelineTool(DurableTaskClient client)
@@ -37,15 +35,6 @@ public class RunPipelineTool(DurableTaskClient client)
     {
         string instanceId =
             McpTaskContext.CurrentTaskId ?? Guid.NewGuid().ToString();
-
-        PipelineInput input = new(
-            dataDescription, itemCount, notifyEmail ?? "user@example.com");
-
-        await client.ScheduleNewOrchestrationInstanceAsync(
-            nameof(RunPipelineOrchestrator),
-            input,
-            new StartOrchestrationOptions(instanceId),
-            cancellationToken);
 
         try
         {
@@ -79,17 +68,19 @@ public record PipelineInput(
 
 /// <summary>
 /// Multi-step orchestration that coordinates validation, processing,
-/// and notification. Uses <see cref="McpOrchestrationExtensions"/> to
-/// report step-by-step progress to MCP clients.
+/// and notification. Receives <see cref="McpOrchestrationInput"/> from the task store
+/// and uses <see cref="McpOrchestrationExtensions"/> to report progress.
 /// </summary>
 [DurableTask(nameof(RunPipelineOrchestrator))]
 public class RunPipelineOrchestrator
-    : TaskOrchestrator<PipelineInput, string>
+    : TaskOrchestrator<McpOrchestrationInput, string>
 {
     public override async Task<string> RunAsync(
         TaskOrchestrationContext context,
-        PipelineInput input)
+        McpOrchestrationInput mcpInput)
     {
+        PipelineInput input = mcpInput.GetArguments<PipelineInput>()
+            ?? new PipelineInput("unknown", 5, "user@example.com");
         ILogger logger = context
             .CreateReplaySafeLogger<RunPipelineOrchestrator>();
 

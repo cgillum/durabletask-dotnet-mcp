@@ -10,10 +10,8 @@ using ModelContextProtocol.Server;
 namespace StreamableHttpServer.Tools;
 
 /// <summary>
-/// A human-in-the-loop approval workflow tool that demonstrates the MCP
-/// <c>input_required</c> status. The orchestration pauses at an approval
-/// gate using <see cref="McpOrchestrationExtensions.WaitForMcpInputAsync{T}"/>,
-/// which automatically sets the correct MCP status.
+/// A human-in-the-loop approval workflow tool. The orchestration is scheduled by
+/// <see cref="DurableTaskMcpTaskStore"/>. The tool handler waits for completion.
 /// </summary>
 [McpServerToolType]
 public class ApprovalWorkflowTool(DurableTaskClient client)
@@ -35,14 +33,6 @@ public class ApprovalWorkflowTool(DurableTaskClient client)
     {
         string instanceId =
             McpTaskContext.CurrentTaskId ?? Guid.NewGuid().ToString();
-
-        ApprovalInput input = new(requestDescription, amount);
-
-        await client.ScheduleNewOrchestrationInstanceAsync(
-            nameof(ApprovalWorkflowOrchestrator),
-            input,
-            new StartOrchestrationOptions(instanceId),
-            cancellationToken);
 
         try
         {
@@ -108,17 +98,20 @@ public record ApprovalDecision(bool Approved, string Comment);
 
 /// <summary>
 /// Orchestration that demonstrates human-in-the-loop with the MCP
-/// <c>input_required</c> status. Uses the
-/// <see cref="McpOrchestrationExtensions"/> helpers to manage status.
+/// <c>input_required</c> status. Receives <see cref="McpOrchestrationInput"/>
+/// from the task store.
 /// </summary>
 [DurableTask(nameof(ApprovalWorkflowOrchestrator))]
 public class ApprovalWorkflowOrchestrator
-    : TaskOrchestrator<ApprovalInput, string>
+    : TaskOrchestrator<McpOrchestrationInput, string>
 {
     public override async Task<string> RunAsync(
         TaskOrchestrationContext context,
-        ApprovalInput input)
+        McpOrchestrationInput mcpInput)
     {
+        ApprovalInput input = mcpInput.GetArguments<ApprovalInput>()
+            ?? new ApprovalInput("unknown", 0);
+
         ILogger logger = context.CreateReplaySafeLogger<
             ApprovalWorkflowOrchestrator>();
 

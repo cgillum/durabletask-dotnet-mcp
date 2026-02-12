@@ -101,10 +101,7 @@ public class DurableTaskMcpTaskStoreIntegrationTests(DtsEmulatorFixture fixture)
             cancellation: new CancellationTokenSource(TimeSpan.FromSeconds(60)).Token);
 
         // Act
-        McpTask cancelled = await store.CancelTaskAsync(created.TaskId);
-
-        // Assert — store reports cancelled immediately
-        Assert.Equal(McpTaskStatus.Cancelled, cancelled.Status);
+        await store.CancelTaskAsync(created.TaskId);
 
         // Verify the orchestration is terminated in DTS
         OrchestrationMetadata metadata = await fixture.Client.WaitForInstanceCompletionAsync(

@@ -11,8 +11,9 @@ namespace StreamableHttpServer.Tools;
 
 /// <summary>
 /// A simple long-running tool backed by a single Durable Task activity.
-/// Demonstrates the simplest integration pattern: the tool schedules an orchestration
-/// that runs a single activity, then waits for completion.
+/// The orchestration is scheduled by <see cref="DurableTaskMcpTaskStore"/> when the
+/// tool is invoked as a task. The tool handler waits for the orchestration to complete
+/// and returns the result.
 /// </summary>
 [McpServerToolType]
 public class ProcessDataTool(DurableTaskClient client)
@@ -27,21 +28,12 @@ public class ProcessDataTool(DurableTaskClient client)
         [Description("Simulated delay per item in seconds")] int delayPerItemSeconds = 3,
         CancellationToken cancellationToken = default)
     {
-        // Get the MCP task ID from the execution context to use as the orchestration instance ID
+        // The store already scheduled the orchestration in CreateTaskAsync.
+        // Get the task/instance ID and wait for completion.
         string instanceId = McpTaskContext.CurrentTaskId ?? Guid.NewGuid().ToString();
-
-        ProcessDataInput input = new(itemCount, delayPerItemSeconds);
-
-        // Schedule a simple orchestration that calls the ProcessData activity
-        await client.ScheduleNewOrchestrationInstanceAsync(
-            nameof(ProcessDataOrchestrator),
-            input,
-            new StartOrchestrationOptions(instanceId),
-            cancellationToken);
 
         try
         {
-            // Wait for the orchestration to complete and return the result
             OrchestrationMetadata result = await client.WaitForInstanceCompletionAsync(
                 instanceId,
                 getInputsAndOutputs: true,
@@ -56,7 +48,6 @@ public class ProcessDataTool(DurableTaskClient client)
         }
         catch (OperationCanceledException)
         {
-            // TTL expired or client cancelled — terminate the orchestration in DTS
             await client.TerminateInstanceAsync(instanceId, "Cancelled (TTL expired or client request)");
             throw;
         }
@@ -66,16 +57,18 @@ public class ProcessDataTool(DurableTaskClient client)
 public record ProcessDataInput(int ItemCount, int DelayPerItemSeconds);
 
 /// <summary>
-/// Simple wrapper orchestration that runs the <see cref="ProcessDataActivity"/>.
-/// Required because DTS schedules orchestrations, not activities directly.
+/// Orchestration that processes data items. Receives <see cref="McpOrchestrationInput"/>
+/// from the task store, extracts the tool arguments, and calls the activity.
 /// </summary>
 [DurableTask(nameof(ProcessDataOrchestrator))]
-public class ProcessDataOrchestrator : TaskOrchestrator<ProcessDataInput, string>
+public class ProcessDataOrchestrator : TaskOrchestrator<McpOrchestrationInput, string>
 {
     public override async Task<string> RunAsync(
         TaskOrchestrationContext context,
-        ProcessDataInput input)
+        McpOrchestrationInput mcpInput)
     {
+        ProcessDataInput input = mcpInput.GetArguments<ProcessDataInput>()
+            ?? new ProcessDataInput(10, 3);
         context.SetMcpStatus($"Processing {input.ItemCount} items...");
         return await context.CallActivityAsync<string>(nameof(ProcessDataActivity), input);
     }

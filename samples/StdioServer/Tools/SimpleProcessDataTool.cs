@@ -11,7 +11,8 @@ namespace StdioServer.Tools;
 
 /// <summary>
 /// A simple long-running tool for the stdio transport sample.
-/// Identical pattern to the Streamable HTTP sample's ProcessDataTool.
+/// The orchestration is scheduled by <see cref="DurableTaskMcpTaskStore"/> when the
+/// tool is invoked as a task. The tool handler waits for completion.
 /// </summary>
 [McpServerToolType]
 public class SimpleProcessDataTool(DurableTaskClient client)
@@ -27,14 +28,6 @@ public class SimpleProcessDataTool(DurableTaskClient client)
         CancellationToken cancellationToken = default)
     {
         string instanceId = McpTaskContext.CurrentTaskId ?? Guid.NewGuid().ToString();
-
-        SimpleProcessDataInput input = new(itemCount, delayPerItemSeconds);
-
-        await client.ScheduleNewOrchestrationInstanceAsync(
-            nameof(SimpleProcessDataOrchestrator),
-            input,
-            new StartOrchestrationOptions(instanceId),
-            cancellationToken);
 
         try
         {
@@ -62,14 +55,17 @@ public record SimpleProcessDataInput(int ItemCount, int DelayPerItemSeconds);
 
 /// <summary>
 /// Simple wrapper orchestration that runs the <see cref="SimpleProcessDataActivity"/>.
+/// Receives <see cref="McpOrchestrationInput"/> from the task store.
 /// </summary>
 [DurableTask(nameof(SimpleProcessDataOrchestrator))]
-public class SimpleProcessDataOrchestrator : TaskOrchestrator<SimpleProcessDataInput, string>
+public class SimpleProcessDataOrchestrator : TaskOrchestrator<McpOrchestrationInput, string>
 {
     public override async Task<string> RunAsync(
         TaskOrchestrationContext context,
-        SimpleProcessDataInput input)
+        McpOrchestrationInput mcpInput)
     {
+        SimpleProcessDataInput input = mcpInput.GetArguments<SimpleProcessDataInput>()
+            ?? new SimpleProcessDataInput(10, 2);
         context.SetMcpStatus($"Processing {input.ItemCount} items...");
         return await context.CallActivityAsync<string>(nameof(SimpleProcessDataActivity), input);
     }

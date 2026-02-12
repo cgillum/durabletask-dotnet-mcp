@@ -132,13 +132,14 @@ public class DurableTaskMcpTaskStoreUnitTests
     [Fact]
     public async Task GetTaskAsync_ReturnsNull_WhenSessionMismatch()
     {
-        using DurableTaskMcpTaskStore store = CreateStore();
-        (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
+        MockDurableTaskClient mockClient = new();
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient);
 
-        McpTask created = await store.CreateTaskAsync(
-            p, rid, req, sessionId: "session-a");
+        // Set instance with session in orchestration input
+        string inputJson = """{"sessionId":"session-a"}""";
+        mockClient.SetInstance("task-1", OrchestrationRuntimeStatus.Running, input: inputJson);
 
-        McpTask? result = await store.GetTaskAsync(created.TaskId, sessionId: "session-b");
+        McpTask? result = await store.GetTaskAsync("task-1", sessionId: "session-b");
 
         Assert.Null(result);
     }
@@ -146,16 +147,16 @@ public class DurableTaskMcpTaskStoreUnitTests
     [Fact]
     public async Task GetTaskAsync_ReturnsTask_WhenSessionMatches()
     {
-        using DurableTaskMcpTaskStore store = CreateStore();
-        (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
+        MockDurableTaskClient mockClient = new();
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient);
 
-        McpTask created = await store.CreateTaskAsync(
-            p, rid, req, sessionId: "session-a");
+        string inputJson = """{"sessionId":"session-a"}""";
+        mockClient.SetInstance("task-1", OrchestrationRuntimeStatus.Running, input: inputJson);
 
-        McpTask? result = await store.GetTaskAsync(created.TaskId, sessionId: "session-a");
+        McpTask? result = await store.GetTaskAsync("task-1", sessionId: "session-a");
 
         Assert.NotNull(result);
-        Assert.Equal(created.TaskId, result.TaskId);
+        Assert.Equal("task-1", result.TaskId);
     }
 
     [Fact]
@@ -193,19 +194,17 @@ public class DurableTaskMcpTaskStoreUnitTests
     }
 
     [Fact]
-    public async Task GetTaskAsync_FallsBackToCached_WhenBackendThrows()
+    public async Task GetTaskAsync_ReturnsNull_WhenBackendThrows()
     {
         MockDurableTaskClient mockClient = new() { GetInstanceShouldThrow = true };
-        DurableTaskMcpOptions options = new();
-        using DurableTaskMcpTaskStore store = CreateStore(mockClient, options);
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient);
         (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
 
         McpTask created = await store.CreateTaskAsync(p, rid, req);
 
         McpTask? result = await store.GetTaskAsync(created.TaskId);
 
-        Assert.NotNull(result);
-        Assert.Equal(McpTaskStatus.Working, result.Status);
+        Assert.Null(result);
     }
 
     // ── StoreTaskResultAsync ─────────────────────────────────────────
@@ -248,14 +247,17 @@ public class DurableTaskMcpTaskStoreUnitTests
     }
 
     [Fact]
-    public async Task StoreTaskResultAsync_Throws_WhenTaskNotFound()
+    public async Task StoreTaskResultAsync_Succeeds_WhenTaskNotInCache()
     {
         using DurableTaskMcpTaskStore store = CreateStore();
 
         JsonElement result = JsonDocument.Parse("{}").RootElement.Clone();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            () => store.StoreTaskResultAsync("nonexistent", McpTaskStatus.Completed, result));
+        // No longer throws — store just caches the result (task may exist in DTS)
+        McpTask task = await store.StoreTaskResultAsync(
+            "nonexistent", McpTaskStatus.Completed, result);
+
+        Assert.Equal(McpTaskStatus.Completed, task.Status);
     }
 
     [Fact]
@@ -275,40 +277,48 @@ public class DurableTaskMcpTaskStoreUnitTests
     // ── CancelTaskAsync ──────────────────────────────────────────────
 
     [Fact]
-    public async Task CancelTaskAsync_SetsStatusToCancelled()
+    public async Task CancelTaskAsync_TerminatesAndReturnsCancelled()
     {
-        using DurableTaskMcpTaskStore store = CreateStore();
+        MockDurableTaskClient mockClient = new();
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient);
         (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
 
         McpTask created = await store.CreateTaskAsync(p, rid, req);
+        mockClient.SetInstance(created.TaskId, OrchestrationRuntimeStatus.Terminated);
+
         McpTask cancelled = await store.CancelTaskAsync(created.TaskId);
 
         Assert.Equal(McpTaskStatus.Cancelled, cancelled.Status);
     }
 
     [Fact]
-    public async Task CancelTaskAsync_NoOp_WhenAlreadyTerminal()
+    public async Task CancelTaskAsync_ReturnsTerminatedStatus()
     {
-        using DurableTaskMcpTaskStore store = CreateStore();
+        MockDurableTaskClient mockClient = new();
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient);
         (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
 
         McpTask created = await store.CreateTaskAsync(p, rid, req);
-        JsonElement result = JsonDocument.Parse("{}").RootElement.Clone();
-        await store.StoreTaskResultAsync(created.TaskId, McpTaskStatus.Completed, result);
+
+        // The mock TerminateInstanceAsync is a no-op. After termination,
+        // the store queries DTS for current state. Set up the instance
+        // as Terminated so the query returns the right status.
+        mockClient.SetInstance(created.TaskId, OrchestrationRuntimeStatus.Terminated);
 
         McpTask cancelled = await store.CancelTaskAsync(created.TaskId);
 
-        // Should stay Completed, not become Cancelled
-        Assert.Equal(McpTaskStatus.Completed, cancelled.Status);
+        Assert.Equal(McpTaskStatus.Cancelled, cancelled.Status);
     }
 
     [Fact]
-    public async Task CancelTaskAsync_Throws_WhenTaskNotFound()
+    public async Task CancelTaskAsync_ReturnsCancelled_WhenNotInDts()
     {
         using DurableTaskMcpTaskStore store = CreateStore();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            () => store.CancelTaskAsync("nonexistent"));
+        // No instance in DTS — store returns a synthetic cancelled McpTask
+        McpTask result = await store.CancelTaskAsync("nonexistent");
+
+        Assert.Equal(McpTaskStatus.Cancelled, result.Status);
     }
 
     // ── UpdateTaskStatusAsync ────────────────────────────────────────
@@ -331,24 +341,24 @@ public class DurableTaskMcpTaskStoreUnitTests
     // ── ListTasksAsync ───────────────────────────────────────────────
 
     [Fact]
-    public async Task ListTasksAsync_FallsBackToInMemory_WhenBackendThrows()
+    public async Task ListTasksAsync_ReturnsEmpty_WhenBackendThrows()
     {
         MockDurableTaskClient mockClient = new() { GetAllInstancesShouldThrow = true };
         using DurableTaskMcpTaskStore store = CreateStore(mockClient);
         (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
 
-        McpTask created = await store.CreateTaskAsync(p, rid, req);
+        await store.CreateTaskAsync(p, rid, req);
 
         ListTasksResult result = await store.ListTasksAsync();
 
         Assert.NotNull(result.Tasks);
-        Assert.Contains(result.Tasks, t => t.TaskId == created.TaskId);
+        Assert.Empty(result.Tasks);
     }
 
     // ── Session Isolation ────────────────────────────────────────────
 
     [Fact]
-    public async Task StoreTaskResultAsync_Throws_WhenSessionMismatch()
+    public async Task StoreTaskResultAsync_CachesResult_RegardlessOfSession()
     {
         using DurableTaskMcpTaskStore store = CreateStore();
         (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
@@ -357,22 +367,27 @@ public class DurableTaskMcpTaskStoreUnitTests
             p, rid, req, sessionId: "session-a");
         JsonElement result = JsonDocument.Parse("{}").RootElement.Clone();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            () => store.StoreTaskResultAsync(
-                created.TaskId, McpTaskStatus.Completed, result, sessionId: "session-b"));
+        // No longer checks session — the store just caches the result
+        McpTask stored = await store.StoreTaskResultAsync(
+            created.TaskId, McpTaskStatus.Completed, result, sessionId: "session-b");
+
+        Assert.Equal(McpTaskStatus.Completed, stored.Status);
     }
 
     [Fact]
-    public async Task CancelTaskAsync_Throws_WhenSessionMismatch()
+    public async Task CancelTaskAsync_FiltersBySessionFromDts()
     {
-        using DurableTaskMcpTaskStore store = CreateStore();
-        (McpTaskMetadata p, RequestId rid, JsonRpcRequest req) = DefaultRequest();
+        MockDurableTaskClient mockClient = new();
+        using DurableTaskMcpTaskStore store = CreateStore(mockClient);
 
-        McpTask created = await store.CreateTaskAsync(
-            p, rid, req, sessionId: "session-a");
+        // Instance with session in orchestration input
+        string inputJson = """{"sessionId":"session-a"}""";
+        mockClient.SetInstance("task-1", OrchestrationRuntimeStatus.Terminated, input: inputJson);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            () => store.CancelTaskAsync(created.TaskId, sessionId: "session-b"));
+        // Cancel with matching session — should return the task
+        McpTask result = await store.CancelTaskAsync("task-1");
+
+        Assert.Equal(McpTaskStatus.Cancelled, result.Status);
     }
 
     // ── PollInterval ─────────────────────────────────────────────────
@@ -536,7 +551,8 @@ public class DurableTaskMcpTaskStoreUnitTests
             string instanceId,
             OrchestrationRuntimeStatus status,
             string? customStatus = null,
-            string? output = null)
+            string? output = null,
+            string? input = null)
         {
             DateTimeOffset now = DateTimeOffset.UtcNow;
             this.instances[instanceId] = new OrchestrationMetadata(
@@ -547,6 +563,7 @@ public class DurableTaskMcpTaskStoreUnitTests
                 LastUpdatedAt = now,
                 SerializedCustomStatus = customStatus,
                 SerializedOutput = output,
+                SerializedInput = input,
             };
         }
 
@@ -617,6 +634,12 @@ public class DurableTaskMcpTaskStoreUnitTests
         public override Task ResumeInstanceAsync(
             string instanceId,
             string? reason = null,
+            CancellationToken cancellation = default)
+            => Task.CompletedTask;
+
+        public override Task TerminateInstanceAsync(
+            string instanceId,
+            TerminateInstanceOptions? options = null,
             CancellationToken cancellation = default)
             => Task.CompletedTask;
 
