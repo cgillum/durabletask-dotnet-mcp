@@ -371,16 +371,16 @@ These observations are expanded during implementation. Full details are in
 [spec-feedback.md](spec-feedback.md). Items are categorized as **Spec** (MCP Task specification
 issues), **SDK** (MCP C# SDK implementation issues), or **Both**.
 
-1. **`StoreTaskResultAsync` coupling** (Both) — The interface assumes the store holds the result,
+1. **`StoreTaskResultAsync` coupling** (SDK) — The interface assumes the store holds the result,
    but for external backends the result is produced by the execution engine.
 1. **Task ID generation** (SDK) — The store generates task IDs. For DTS integration, we use the
    store-generated ID as the orchestration instance ID, which works well.
 1. **`tasks/result` blocking** (Spec) — Blocking until terminal status creates resource concerns
    for very long-running tasks.
-1. **`input_required` convention** (Both) — Solved via `McpOrchestrationExtensions` which provide
+1. **`input_required` convention** (SDK) — Solved via `McpOrchestrationExtensions` which provide
    `SetMcpStatus()` and `WaitForMcpInputAsync<T>()` with a structured `McpTaskCustomStatus` JSON
    object, making the convention type-safe and automatic.
-1. **`UpdateTaskStatusAsync` dual tracking** (Both) — The MCP SDK calls `UpdateTaskStatusAsync`
+1. **`UpdateTaskStatusAsync` dual tracking** (SDK) — The MCP SDK calls `UpdateTaskStatusAsync`
    during elicitation flows, but for durable backends the orchestration manages its own status via
    custom status. This creates a dual-status tracking problem. See
    [spec-feedback.md](spec-feedback.md) item #12.

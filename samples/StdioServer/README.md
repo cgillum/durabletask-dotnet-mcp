@@ -1,8 +1,9 @@
 # StdioServer Sample
 
 An MCP server using stdio transport, backed by [Durable Task Scheduler (DTS)][dts] for reliable,
-long-running tool execution. It exposes a single `process_data` tool that demonstrates the
-simplest integration pattern.
+long-running tool execution. It exposes the same two tools as the StreamableHttpServer sample
+— `process_data` and `purchase_order` — demonstrating that the same orchestration patterns work
+across different MCP transports.
 
 [dts]: https://learn.microsoft.com/azure/azure-functions/durable/durable-task-scheduler/durable-task-scheduler
 
@@ -49,9 +50,10 @@ process.
 1. The Inspector should show the **STDIO** transport pre-configured with the server command.
 2. Click **Connect** — you should see "Connected" with server name "DurableTask MCP Server
    (stdio)".
-3. Click **List Tools** — you should see the `process_data` tool.
+3. Click **List Tools** — you should see three tools: `process_data`, `purchase_order`, and
+   `submit_approval`.
 
-### Step 3 — Run a tool as a task
+### Step 3 — Run `process_data` as a task
 
 1. Select the **process_data** tool.
 2. Set `itemCount` to `3` and `delayPerItemSeconds` to `1`.
@@ -59,13 +61,9 @@ process.
    the request, enabling the MCP Task protocol.
 4. Click **Run Tool**.
 
-![Configuring a tool with "Run as task" enabled](../../docs/images/inspector-tool-config.png)
-
 The Inspector sends a `tools/call` request with a `task` parameter. The server immediately returns
 a task reference and begins executing the orchestration in the background. The Inspector
 automatically polls for status updates.
-
-![Task running with status updates](../../docs/images/inspector-task-running.png)
 
 **What to look for:**
 
@@ -74,7 +72,30 @@ automatically polls for status updates.
   items...").
 - **History panel** — shows the MCP protocol messages: `tools/call`, `tasks/get`, `tasks/list`.
 
-### Step 4 — Observe the orchestration in DTS Dashboard
+### Step 4 — Run `purchase_order` (low value, no approval)
+
+1. Select the **purchase_order** tool.
+2. Set `description` to `"Office supplies"`, `itemCount` to `3`, `amount` to `500`.
+3. Check **Run as task** and click **Run Tool**.
+4. The order processes automatically (validation → processing → notification) because the amount
+   is below $1,000.
+
+### Step 5 — Run `purchase_order` (high value, requires approval)
+
+1. Select the **purchase_order** tool.
+2. Set `description` to `"Server hardware"`, `itemCount` to `5`, `amount` to `2500`.
+3. Check **Run as task** and click **Run Tool**.
+4. The task transitions to `input_required` status — you'll see a status message like "Approve
+   purchase order 'Server hardware' for $2500? (exceeds $1,000 threshold). Polling...".
+5. **Open a second Inspector tab.** While a task is polling, the Inspector disables the **Run
+   Tool** button in the current tab. Open a new browser tab at the same Inspector URL, set the
+   transport to **STDIO** with the same server command, and click **Connect**.
+6. In the second tab, click **List Tools**, select `submit_approval`, enter the `workflowId` (the
+   task ID from step 4), check the `approved` checkbox, and click **Run Tool**.
+7. Switch back to the original tab — the purchase order should resume and complete with a result
+   like "Purchase order 'Server hardware' completed: 5/5 items processed, $2500 charged."
+
+### Step 6 — Observe the orchestration in DTS Dashboard
 
 Open <http://localhost:8082> in your browser to see the DTS Dashboard. Navigate to the `default`
 task hub to view orchestration instances. Each tool invocation creates an orchestration that you
@@ -84,13 +105,9 @@ The orchestration list shows the status, name, and duration of each instance. No
 Orchestration ID matches the MCP task ID — this is the 1:1 mapping between MCP tasks and Durable
 Task orchestrations.
 
-![DTS Dashboard showing orchestration list](../../docs/images/dts-dashboard-list.png)
-
 Click an orchestration to see the detail view with the execution timeline. The timeline shows the
 orchestrator and each activity it called, with their start times and durations. You can also click
 **View State** to inspect the orchestration's input, output, and custom status.
-
-![DTS Dashboard showing orchestration detail with timeline](../../docs/images/dts-dashboard-detail.png)
 
 ## Configuration
 
@@ -122,6 +139,30 @@ activity, this demonstrates the simplest integration pattern.
 | -------------------- | ----- | ------- | ----------------------------- |
 | `itemCount`          | `int` | `10`    | Number of items to process    |
 | `delayPerItemSeconds`| `int` | `2`     | Simulated delay per item (s)  |
+
+### `purchase_order`
+
+Submits a purchase order that goes through validation, processing, and notification stages. Orders
+exceeding $1,000 pause for human approval — the task transitions to `input_required` and waits
+for a decision via the `submit_approval` tool.
+
+| Parameter     | Type      | Default            | Description                          |
+| ------------- | --------- | ------------------ | ------------------------------------ |
+| `description` | `string`  | —                  | Description of the purchase order    |
+| `itemCount`   | `int`     | —                  | Number of items to order             |
+| `amount`      | `decimal` | —                  | Order amount (approval if > $1,000)  |
+| `notifyEmail` | `string?` | `user@example.com` | Notification recipient               |
+
+### `submit_approval`
+
+Submits an approval or rejection decision for a purchase order that is waiting for human approval.
+This is a regular (non-durable) tool that raises an event on the waiting orchestration.
+
+| Parameter    | Type     | Default | Description                              |
+| ------------ | -------- | ------- | ---------------------------------------- |
+| `workflowId` | `string` | —      | The task/instance ID of the purchase order |
+| `approved`   | `bool`   | —      | Whether to approve or reject             |
+| `comment`    | `string?`| —      | Optional comment for the decision        |
 
 ## Logging
 

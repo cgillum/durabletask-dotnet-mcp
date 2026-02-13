@@ -6,6 +6,7 @@ using Microsoft.DurableTask.Client.AzureManaged;
 using Microsoft.DurableTask.Mcp;
 using Microsoft.DurableTask.Worker;
 using Microsoft.DurableTask.Worker.AzureManaged;
+using StreamableHttpServer.Orchestrations;
 using StreamableHttpServer.Tools;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
@@ -18,24 +19,26 @@ string connectionString = builder.Configuration["DurableTask:ConnectionString"]
 // Register Durable Task client (for managing orchestrations)
 builder.Services.AddDurableTaskClient(b => b.UseDurableTaskScheduler(connectionString));
 
-// Register Durable Task worker (for executing orchestrations and activities)
+// Register Durable Task worker (with the DTS backend)
 builder.Services.AddDurableTaskWorker(b =>
 {
     b.UseDurableTaskScheduler(connectionString);
+
+    // Register all orchestrators and activities with the Durable Task worker.
+    // WithDurableTaskTool() only registers the MCP tool — user types must
+    // be registered here as usual.
     b.AddTasks(tasks =>
     {
         tasks.AddOrchestrator<ProcessDataOrchestrator>();
-        tasks.AddOrchestrator<RunPipelineOrchestrator>();
-        tasks.AddOrchestrator<ApprovalWorkflowOrchestrator>();
+        tasks.AddOrchestrator<PurchaseOrderOrchestrator>();
         tasks.AddActivity<ProcessDataActivity>();
-        tasks.AddActivity<ValidateInputActivity>();
+        tasks.AddActivity<ValidateOrderActivity>();
         tasks.AddActivity<ProcessItemsActivity>();
         tasks.AddActivity<SendNotificationActivity>();
     });
 });
 
-// Register the Durable Task-backed MCP task store
-// Register MCP server with Streamable HTTP transport
+// Register MCP server with Durable Task-backed tools
 builder.Services.AddMcpServer(options =>
 {
     options.ServerInfo = new()
@@ -50,14 +53,15 @@ builder.Services.AddMcpServer(options =>
     // (long-running) tool execution, where the tool runs in a background task.
     options.ScopeRequests = false;
 })
-.AddDurableTaskMcpTaskStore(taskOptions =>
-{
-    taskOptions.MapToolToOrchestration("process_data", nameof(ProcessDataOrchestrator));
-    taskOptions.MapToolToOrchestration("run_pipeline", nameof(RunPipelineOrchestrator));
-    taskOptions.MapToolToOrchestration("approval_workflow", nameof(ApprovalWorkflowOrchestrator));
-})
-.WithHttpTransport()
-.WithToolsFromAssembly();
+.AddDurableTaskMcpTaskStore()
+
+// Register orchestrations as MCP tools (V2 simplified model)
+.WithDurableTaskTool<ProcessDataOrchestrator>()
+.WithDurableTaskTool<PurchaseOrderOrchestrator>()
+
+// Regular tools (mixed model) — submit_approval is a simple stateless tool
+.WithTools<ApprovalTools>()
+.WithHttpTransport();
 
 WebApplication app = builder.Build();
 

@@ -1,237 +1,197 @@
 # Durable Task MCP Integration
 
-A prototype implementation of the [MCP Task specification][mcp-tasks] using the [Durable Task SDK
-for .NET][dt-sdk] with the [Durable Task Scheduler (DTS)][dts] as the backend.
+A prototype implementation of the [MCP Task specification][mcp-tasks] using the
+[Durable Task SDK for .NET][dt-sdk] with the [Durable Task Scheduler (DTS)][dts] as the backend.
 
 [mcp-tasks]: https://modelcontextprotocol.io/specification/draft/basic/utilities/tasks
 [dt-sdk]: https://github.com/microsoft/durabletask-dotnet
-[dts]: https://learn.microsoft.com/en-us/azure/azure-functions/durable/durable-task-scheduler/durable-task-scheduler
+[dts]: https://learn.microsoft.com/azure/azure-functions/durable/durable-task-scheduler/durable-task-scheduler
 
 ## Overview
 
-This project bridges MCP Tasks and Durable Task orchestrations, providing MCP server developers with
-a production-ready task backend that offers:
+This project bridges [MCP Tasks][mcp-tasks] and [Durable Task][dt-sdk] orchestrations, enabling
+MCP server developers to build reliable, observable, long-running tools backed by the Durable Task
+Scheduler. An MCP tool is mapped to a Durable Task orchestration or activity, and the framework
+handles all protocol details automatically.
 
-- **Reliability** — Tasks survive server restarts. Orchestrations are durably stored in DTS.
-- **Observability** — Built-in DTS Dashboard shows task execution history, timelines, and failure
-  details.
-- **Scalability** — DTS is a managed service that scales independently of your MCP server.
-- **Rich execution models** — Simple activity-based tools AND complex multi-step orchestrations.
+### Why Durable Task?
 
-## Architecture
+- **Reliability** — Task state is durably persisted in DTS. Orchestrations automatically resume
+  after server restarts without losing progress.
+- **Observability** — The built-in [DTS Dashboard][dts-dashboard] provides real-time visibility
+  into task execution history, timelines, inputs/outputs, and failure details.
+- **Scalability** — DTS is a managed service that scales independently of the MCP server.
+- **Rich execution models** — Simple single-activity tools and complex multi-step orchestrations
+  with human-in-the-loop approval, all using the same programming model.
+
+[dts-dashboard]: https://learn.microsoft.com/azure/azure-functions/durable/durable-task-scheduler/durable-task-scheduler-dashboard
+
+## How It Works
 
 ```text
-MCP Client  ──────►  MCP Server (ASP.NET Core / stdio)
-                         │
-                    IMcpTaskStore
-                         │
-                    DurableTaskMcpTaskStore
-                         │
-                    ┌────┴────┐
-                    │   DTS   │  (Emulator or Azure)
-                    └─────────┘
+MCP Client ──► MCP Server (.NET)
+                    │
+               IMcpTaskStore
+                    │
+              DurableTaskMcpTaskStore ◄── maps MCP lifecycle to orchestrations
+                    │
+               DurableTaskClient
+                    │
+              ┌─────┴──────┐
+              │    DTS     │  (Emulator or Azure)
+              └────────────┘
 ```
 
-## Quick Start
+Each MCP tool registered via `WithDurableTaskTool<T>()` gets an internal **wrapper orchestrator**
+that handles MCP protocol concerns (TTL, status reporting, elicitation). The user's orchestrator
+or activity runs inside this wrapper, so developers write plain Durable Task code with no MCP
+boilerplate.
+
+### Concept Mapping
+
+| MCP Task Concept    | Durable Task Concept                 |
+| ------------------- | ------------------------------------ |
+| Task ID             | Orchestration Instance ID            |
+| Task Lifecycle      | Orchestration Lifecycle              |
+| `working`           | `Pending` or `Running`               |
+| `input_required`    | `Running` + custom status            |
+| `completed`         | `Completed`                          |
+| `failed`            | `Failed`                             |
+| `cancelled`         | `Terminated`                         |
+| Task Status Message | Custom Status                        |
+| Elicitation         | `WaitForExternalEvent` + custom status |
+| TTL                 | Durable Timer logic                  |
+| List Tasks          | List Orchestrations                  |
+| Cancel Task         | Terminate Orchestration              |
+
+## Programming Model
+
+Register orchestrations and activities as MCP tools with a single line of code per tool:
+
+```csharp
+// Program.cs
+builder.Services.AddDurableTaskClient(b => b.UseDurableTaskScheduler(connectionString));
+
+builder.Services.AddDurableTaskWorker(b =>
+{
+    b.UseDurableTaskScheduler(connectionString);
+    b.AddTasks(tasks =>
+    {
+        tasks.AddOrchestrator<PurchaseOrderOrchestrator>();
+        tasks.AddActivity<ValidateOrderActivity>();
+        tasks.AddActivity<ProcessItemsActivity>();
+    });
+});
+
+builder.Services.AddMcpServer(options => { /* ... */ })
+    .AddDurableTaskMcpTaskStore()
+    .WithDurableTaskTool<PurchaseOrderOrchestrator>()  // registers as MCP tool
+    .WithTools<ApprovalTools>()                         // regular tools work too
+    .WithHttpTransport();
+```
+
+Orchestrators use standard Durable Task APIs plus MCP extension methods for status and
+elicitation:
+
+```csharp
+[McpDurableTaskTool(Name = "purchase_order")]
+[Description("Submit a purchase order. Orders over $1,000 require approval.")]
+public class PurchaseOrderOrchestrator : TaskOrchestrator<PurchaseOrderInput, string>
+{
+    public override async Task<string> RunAsync(
+        TaskOrchestrationContext context, PurchaseOrderInput input)
+    {
+        context.SetMcpStatus("Validating order...");
+        await context.CallActivityAsync<bool>(nameof(ValidateOrderActivity), input);
+
+        if (input.Amount > 1000)
+        {
+            // Pauses the task and sets status to "input_required"
+            var decision = await context.WaitForMcpInputAsync<ApprovalDecision>(
+                $"Approve order for ${input.Amount}?");
+            if (!decision.Approved)
+                return "Order rejected.";
+        }
+
+        context.SetMcpStatus("Processing items...");
+        await context.CallActivityAsync<int>(nameof(ProcessItemsActivity), input.ItemCount);
+        return "Order completed.";
+    }
+}
+```
+
+## Samples
+
+Both samples expose the same two tools (`process_data` and `purchase_order`) and demonstrate the
+full MCP Task lifecycle, including human-in-the-loop approval. Each sample README includes
+step-by-step instructions for testing with the [MCP Inspector][inspector].
+
+[inspector]: https://modelcontextprotocol.io/docs/tools/inspector
+
+| Sample | Transport | Description |
+| --- | --- | --- |
+| [StreamableHttpServer](samples/StreamableHttpServer/) | Streamable HTTP | ASP.NET Core MCP server on `http://localhost:5000` |
+| [StdioServer](samples/StdioServer/) | stdio | Console app launched as a child process by the MCP client |
 
 ### Prerequisites
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download)
-- [Docker](https://www.docker.com/) (optional, for the DTS emulator container)
+- [Docker](https://www.docker.com/) (for the DTS emulator)
+- [Node.js](https://nodejs.org/) (for the MCP Inspector)
 
-### 1. Start the DTS Emulator
+### Quick Start
 
 ```bash
+# 1. Start the DTS emulator
 docker run -d -p 8080:8080 -p 8082:8082 mcr.microsoft.com/dts/dts-emulator:latest
+
+# 2. Run a sample
+dotnet run --project samples/StreamableHttpServer
 ```
 
-The emulator exposes a single task hub named `default` on port 8080, and a dashboard on port 8082.
+Then follow the sample's README for testing instructions.
 
-### 2. Register the Task Store
+## Configuration
 
-DI registration uses `IMcpServerBuilder` (chained off `AddMcpServer()`):
+The DTS connection string is read from `DurableTask:ConnectionString` in configuration
+(`appsettings.json` or environment variable `DurableTask__ConnectionString`).
 
-```csharp
-builder.Services.AddMcpServer(options => { ... })
-    .AddDurableTaskMcpTaskStore()
-    .WithHttpTransport()
-    .WithToolsFromAssembly();
-```
-
-See `samples/StreamableHttpServer/Program.cs` for the full setup, including Durable Task
-client/worker registration.
-
-### 3. Run the Streamable HTTP Sample
-
-```bash
-cd samples/StreamableHttpServer
-dotnet run
-```
-
-```powershell
-cd samples\StreamableHttpServer
-dotnet run
-```
-
-The MCP server starts on `http://localhost:5000`. Connect any MCP client to this endpoint.
-
-### 4. Run the Stdio Sample
-
-```bash
-cd samples/StdioServer
-dotnet run
-```
-
-```powershell
-cd samples\StdioServer
-dotnet run
-```
+| Environment | Connection String |
+| --- | --- |
+| Local emulator | `Endpoint=http://localhost:8080;TaskHub=default;Authentication=None` |
+| Azure DTS | `Endpoint=https://<name>.westus2.durabletask.io;TaskHub=default;Authentication=DefaultAzure` |
 
 ## Project Structure
 
 ```text
-├── docs/
-│   ├── PRD.md              # Product Requirements Document
-│   ├── design.md           # Technical Design Specification
-│   └── spec-feedback.md    # MCP Task Spec feedback
-├── src/
-│   └── Microsoft.DurableTask.Mcp/
-│       ├── DurableTaskMcpTaskStore.cs     # IMcpTaskStore impl
-│       ├── DurableTaskMcpOptions.cs       # Configuration
-│       ├── ServiceCollectionExtensions.cs # DI helpers
-│       └── StatusMapping.cs              # Status conversion
-├── tests/
-│   └── Microsoft.DurableTask.Mcp.Tests/  # Unit tests
+├── src/Microsoft.DurableTask.Mcp/     # Core library (NuGet package)
+│   ├── DurableTaskMcpTaskStore.cs     # IMcpTaskStore implementation
+│   ├── DurableTaskMcpServerTool.cs    # Custom McpServerTool
+│   ├── McpToolWrapperOrchestrator.cs  # Internal wrapper orchestrator
+│   ├── McpDurableTaskToolAttribute.cs # [McpDurableTaskTool] attribute
+│   ├── McpOrchestrationExtensions.cs  # SetMcpStatus / WaitForMcpInputAsync
+│   ├── ServiceCollectionExtensions.cs # DI registration
+│   └── StatusMapping.cs              # Orchestration → MCP status mapping
 ├── samples/
-│   ├── StreamableHttpServer/             # ASP.NET Core
-│   │   └── Tools/
-│   │       ├── ProcessDataTool.cs        # Wrapper orch.
-│   │       ├── RunPipelineTool.cs        # Multi-step orch.
-│   │       └── ApprovalWorkflowTool.cs   # Human-in-the-loop
-│   └── StdioServer/                      # Console + stdio
-│       └── Tools/
-│           └── SimpleProcessDataTool.cs
-└── DurableTaskMcp.slnx
+│   ├── StreamableHttpServer/          # Streamable HTTP sample
+│   └── StdioServer/                   # stdio sample
+├── tests/
+│   └── Microsoft.DurableTask.Mcp.Tests/
+└── docs/
+    ├── PRD.md                         # Product Requirements Document
+    ├── design.md                      # Technical Design (V1)
+    ├── DesignV2.md                    # Simplified Programming Model (V2)
+    └── spec-feedback.md               # MCP Task Spec feedback
 ```
 
-## Demo Scenarios
+## Documentation
 
-### 1. Simple Long-Running Tool (`process_data`)
-
-A tool that processes N data items with simulated delay. Uses a wrapper orchestration
-(`ProcessDataOrchestrator`) that calls a single activity. The tool handler catches
-`OperationCanceledException` to propagate TTL-based cancellation to DTS.
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "process_data",
-    "arguments": { "itemCount": 10, "delayPerItemSeconds": 3 },
-    "task": { "ttl": 300000 }
-  }
-}
-```
-
-### 2. Multi-Step Pipeline (`run_pipeline`)
-
-A tool that orchestrates three stages: validation → processing → notification.
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "run_pipeline",
-    "arguments": {
-      "dataDescription": "Q1 sales data",
-      "itemCount": 5,
-      "notifyEmail": "manager@example.com"
-    },
-    "task": {}
-  }
-}
-```
-
-### 3. Human-in-the-Loop (`approval_workflow`)
-
-A tool that requires human approval. The task transitions to `input_required` status when waiting
-for a decision.
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "approval_workflow",
-    "arguments": { "requestDescription": "Server upgrade", "amount": 5000 },
-    "task": {}
-  }
-}
-```
-
-Then submit the approval via a separate tool call:
-
-```json
-{
-  "method": "tools/call",
-  "params": {
-    "name": "submit_approval",
-    "arguments": {
-      "workflowId": "<taskId from above>",
-      "approved": true,
-      "comment": "Looks good"
-    }
-  }
-}
-```
-
-### 4. Task Cancellation
-
-Cancel a running task, which terminates the underlying orchestration.
-
-```json
-{ "method": "tasks/cancel", "params": { "taskId": "<taskId>" } }
-```
-
-## Configuration
-
-### DTS Emulator (Local Development)
-
-```json
-{
-  "DurableTask": {
-    "ConnectionString": "Endpoint=http://localhost:8080;TaskHub=default;Authentication=None"
-  }
-}
-```
-
-### Azure DTS (Production)
-
-```json
-{
-  "DurableTask": {
-    "ConnectionString": "Endpoint=https://myscheduler.westus2.durabletask.io;TaskHub=default;Authentication=DefaultAzure"
-  }
-}
-```
-
-## Key Design Decisions
-
-| Decision | Rationale |
+| Document | Description |
 | --- | --- |
-| MCP Task ID = Orchestration Instance ID | 1:1 mapping, no lookup table needed |
-| `IMcpTaskStore` is the integration point | MCP SDK's designed extensibility point |
-| DI via `IMcpServerBuilder` | Chained off `AddMcpServer()`, not `IServiceCollection` directly |
-| `input_required` maps to `WaitForExternalEvent` | Natural fit: orchestration suspends until input arrives |
-| `GetTaskResultAsync` reads from DTS | `WaitForInstanceCompletionAsync` — survives restarts |
-| `ListTasksAsync` queries DTS | `GetAllInstancesAsync` with pagination, in-memory fallback |
-| TTL propagation via catch block | `OperationCanceledException` triggers `TerminateInstanceAsync` |
-| Custom status carries progress info | `tasks/get` returns real-time progress from orchestration |
-| Backend status query on `tasks/get` | Live orchestration status from DTS, not just cached state |
-
-## Spec Feedback
-
-See [docs/spec-feedback.md](docs/spec-feedback.md) for detailed feedback on the MCP Task
-specification discovered during implementation.
+| [PRD](docs/PRD.md) | Product requirements, scenarios, and success criteria |
+| [Design V1](docs/design.md) | Original technical design for the `IMcpTaskStore` integration |
+| [Design V2](docs/DesignV2.md) | Simplified `WithDurableTaskTool<T>()` programming model |
+| [Spec Feedback](docs/spec-feedback.md) | Observations and feedback on the MCP Task specification |
 
 ## License
 

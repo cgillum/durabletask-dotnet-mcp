@@ -37,15 +37,6 @@ static partial class Log
         string customStatus);
 
     [LoggerMessage(
-        EventId = 3,
-        Level = LogLevel.Debug,
-        Message = "Task {TaskId} has no orchestration instance in DTS yet, using cached status ({CachedStatus})")]
-    public static partial void NoOrchestrationInstanceFound(
-        ILogger logger,
-        string taskId,
-        McpTaskStatus cachedStatus);
-
-    [LoggerMessage(
         EventId = 4,
         Level = LogLevel.Warning,
         Message = "Failed to query DTS for task {TaskId} status (cached: {CachedStatus}). " +
@@ -129,15 +120,6 @@ static partial class Log
         int cachedCount);
 
     // ── CancelTaskAsync ──────────────────────────────────────────────
-
-    [LoggerMessage(
-        EventId = 12,
-        Level = LogLevel.Debug,
-        Message = "Task {TaskId} is already in terminal state {Status}, skipping cancellation")]
-    public static partial void CancelSkippedAlreadyTerminal(
-        ILogger logger,
-        string taskId,
-        McpTaskStatus status);
 
     [LoggerMessage(
         EventId = 13,

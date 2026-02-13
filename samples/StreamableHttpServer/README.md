@@ -1,8 +1,9 @@
 # StreamableHttpServer Sample
 
 An MCP server using Streamable HTTP transport, backed by [Durable Task Scheduler (DTS)][dts] for
-reliable, long-running tool execution. It exposes several tools that demonstrate different
-orchestration patterns.
+reliable, long-running tool execution. It exposes tools that demonstrate two orchestration
+patterns: a simple single-activity tool and a multi-step purchase order pipeline with conditional
+human approval.
 
 [dts]: https://learn.microsoft.com/azure/azure-functions/durable/durable-task-scheduler/durable-task-scheduler
 
@@ -68,15 +69,12 @@ This opens the Inspector UI at <http://localhost:6274>.
 
 You should see "Connected" with the server name "DurableTask MCP Server" displayed below.
 
-![MCP Inspector connected to the server](../../docs/images/inspector-tools-list.png)
-
 ### Step 3 — List and inspect tools
 
-Click **List Tools** to see all available tools. You should see four tools: `process_data`,
-`run_pipeline`, `approval_workflow`, and `submit_approval`. Click any tool to see its parameters
-and description.
+Click **List Tools** to see all available tools. You should see three tools: `process_data`,
+`purchase_order`, and `submit_approval`. Click any tool to see its parameters and description.
 
-### Step 4 — Run a tool as a task
+### Step 4 — Run `process_data` as a task
 
 1. Select the **process_data** tool.
 2. Set `itemCount` to `3` and `delayPerItemSeconds` to `1`.
@@ -84,13 +82,9 @@ and description.
    the request, enabling the MCP Task protocol.
 4. Click **Run Tool**.
 
-![Configuring a tool with "Run as task" enabled](../../docs/images/inspector-tool-config.png)
-
 The Inspector sends a `tools/call` request with a `task` parameter. The server immediately returns
 a task reference and begins executing the orchestration in the background. The Inspector
 automatically polls for status updates.
-
-![Task running with status updates](../../docs/images/inspector-task-running.png)
 
 **What to look for:**
 
@@ -98,9 +92,32 @@ automatically polls for status updates.
 - **Status message** — shows real-time progress from the orchestration (e.g., "Processing 3
   items...").
 - **History panel** — shows the MCP protocol messages: `tools/call`, `tasks/get`, `tasks/list`.
-- **Server Notifications** — shows `notifications/tasks/status` messages as the task progresses.
 
-### Step 5 — Observe the orchestration in DTS Dashboard
+### Step 5 — Run `purchase_order` (low value, no approval)
+
+1. Select the **purchase_order** tool.
+2. Set `description` to `"Office supplies"`, `itemCount` to `3`, `amount` to `500`.
+3. Check **Run as task** and click **Run Tool**.
+4. The order processes automatically (validation → processing → notification) because the amount
+   is below $1,000.
+
+### Step 6 — Run `purchase_order` (high value, requires approval)
+
+1. Select the **purchase_order** tool.
+2. Set `description` to `"Server hardware"`, `itemCount` to `5`, `amount` to `2500`.
+3. Check **Run as task** and click **Run Tool**.
+4. The task transitions to `input_required` status — you'll see a status message like "Approve
+   purchase order 'Server hardware' for $2500? (exceeds $1,000 threshold). Polling...".
+5. **Open a second Inspector tab.** While a task is polling, the Inspector disables the **Run
+   Tool** button in the current tab. To submit the approval, open a new browser tab at the same
+   Inspector URL, set the transport to **Streamable HTTP** with URL `http://localhost:5000`, and
+   click **Connect**.
+6. In the second tab, click **List Tools**, select `submit_approval`, enter the `workflowId` (the
+   task ID from step 4), check the `approved` checkbox, and click **Run Tool**.
+7. Switch back to the original tab — the purchase order should resume and complete with a result
+   like "Purchase order 'Server hardware' completed: 5/5 items processed, $2500 charged."
+
+### Step 7 — Observe the orchestration in DTS Dashboard
 
 Open <http://localhost:8082> in your browser to see the DTS Dashboard. Navigate to the `default`
 task hub to view orchestration instances. Each tool invocation creates an orchestration that you
@@ -110,13 +127,9 @@ The orchestration list shows the status, name, and duration of each instance. No
 Orchestration ID matches the MCP task ID — this is the 1:1 mapping between MCP tasks and Durable
 Task orchestrations.
 
-![DTS Dashboard showing orchestration list](../../docs/images/dts-dashboard-list.png)
-
 Click an orchestration to see the detail view with the execution timeline. The timeline shows the
 orchestrator and each activity it called, with their start times and durations. You can also click
 **View State** to inspect the orchestration's input, output, and custom status.
-
-![DTS Dashboard showing orchestration detail with timeline](../../docs/images/dts-dashboard-detail.png)
 
 ## Configuration
 
@@ -151,27 +164,26 @@ activity, this demonstrates the simplest integration pattern.
 | `itemCount`          | `int` | `10`    | Number of items to process    |
 | `delayPerItemSeconds`| `int` | `3`     | Simulated delay per item (s)  |
 
-### `run_pipeline` — Multi-Step Orchestration
+### `purchase_order` — Multi-Step Pipeline with Conditional Approval
 
-Runs a three-stage pipeline (validation → processing → notification) and reports step-by-step
-progress to MCP clients.
+Submits a purchase order that goes through validation, processing, and notification stages. Orders
+exceeding $1,000 pause for human approval — the task transitions to `input_required` and waits
+for a decision via the `submit_approval` tool.
 
-| Parameter         | Type     | Default              | Description            |
-| ----------------- | -------- | -------------------- | ---------------------- |
-| `dataDescription` | `string` | —                    | Data to process        |
-| `itemCount`       | `int`    | `5`                  | Batch size             |
-| `notifyEmail`     | `string` | `user@example.com`   | Notification recipient |
+| Parameter     | Type      | Default            | Description                          |
+| ------------- | --------- | ------------------ | ------------------------------------ |
+| `description` | `string`  | —                  | Description of the purchase order    |
+| `itemCount`   | `int`     | —                  | Number of items to order             |
+| `amount`      | `decimal` | —                  | Order amount (approval if > $1,000)  |
+| `notifyEmail` | `string?` | `user@example.com` | Notification recipient               |
 
-### `approval_workflow` + `submit_approval` — Human-in-the-Loop
+### `submit_approval` — Approval Decision
 
-Starts an approval workflow that pauses and transitions to the MCP `input_required` status until a
-human submits a decision via the companion `submit_approval` tool.
+Submits an approval or rejection decision for a purchase order that is waiting for human approval.
+This is a regular (non-durable) tool that raises an event on the waiting orchestration.
 
-To test this scenario:
-
-1. Select `approval_workflow`, check **Run as task**, and click **Run Tool**.
-2. The task transitions to `input_required` status — you'll see a status message like "Approve
-   or reject: ...".
-3. Select the `submit_approval` tool, enter the `workflowId` (the task ID from step 1), set
-   `approved` to `true`, and click **Run Tool**.
-4. The approval workflow resumes and completes.
+| Parameter    | Type     | Default | Description                              |
+| ------------ | -------- | ------- | ---------------------------------------- |
+| `workflowId` | `string` | —      | The task/instance ID of the purchase order |
+| `approved`   | `bool`   | —      | Whether to approve or reject             |
+| `comment`    | `string?`| —      | Optional comment for the decision        |
