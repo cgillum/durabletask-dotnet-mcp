@@ -1,0 +1,9 @@
+[
+  {
+    "Id": "task-1",
+    "Title": "Create README.md with project description",
+    "Description": "Create a new README.md file in the repository root with a short, informative project description. Include the project name, purpose, and key technology stack (Agent Swarm, Durable Task, Microsoft Agents AI, GitHub Copilot SDK).",
+    "BranchName": "worker/task-1",
+    "Dependencies": []
+  }
+]
